@@ -1,4 +1,8 @@
 {
+  "terminal": {
+    "f2": "terminal",
+    "shift-f2": "terminal"
+  },
   "layout:agent-workbench": {
     "cmd-shift-g": "workbench-nav.git",
     "cmd-0": "workbench-nav.git",

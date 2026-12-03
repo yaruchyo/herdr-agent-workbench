@@ -48,6 +48,7 @@ opens its diff; checkboxes stage changes. Commit uses the staged index.
 
 | Shortcut | Action |
 | --- | --- |
+| F2 / Shift-F2 in a terminal | Pass through to the program; OpenCode cycles recent models forward / backward |
 | Cmd-T | New terminal in the selected checkout |
 | Ctrl-Tab / Ctrl-Shift-Tab | Next / previous terminal; file tab when the editor has focus |
 | Cmd-1…9 | Select project terminal |
