@@ -84,5 +84,22 @@ export function projectGroups(rows) {
   return [...groups.values()];
 }
 
+// Every open project gets a heading (so its + stays reachable), in project order;
+// fallback/background groups follow.
+export function withProjects(groups, projects) {
+  const byId = new Map(groups.map(group => [group.id, group]));
+  const listed = projects.map(p => ({...(byId.get(p.id) || {id:p.id, name:p.name, machine:p.on || null, members:[]}), project:true}));
+  const known = new Set(projects.map(p => p.id));
+  return [...listed, ...groups.filter(group => !known.has(group.id))];
+}
+
+// Closing a row's terminal: the pane when its tab is split, otherwise the tab;
+// a background agent without a pane is killed by address.
+export function closeAction(row, panes) {
+  if (!row.pane) return {command:"terminal.kill", args:{terminal:row.address}};
+  const siblings = panes.filter(p => p.tab === row.tab && p.terminal);
+  return siblings.length > 1 ? {command:"pane.close", args:{pane:row.pane}} : {command:"tab.close", args:{id:row.tab}};
+}
+
 export const findNode = (node, id) => node?.id === id ? node :
   (node?.children || []).map(child => findNode(child, id)).find(Boolean);

@@ -53,3 +53,18 @@ test('closed projects also hide their background agents; status does not reorder
   input.agents[0].status='blocked'; assert.deepEqual(agentRows(input).map(a=>a.address),['parent','child']);
   assert.deepEqual(agentRows({...input,closedProjects:['p']}),[]);
 });
+
+import { withProjects, closeAction, projectGroups } from '../mods/workbench-agents/model.js';
+
+test('every open project gets a heading in project order, fallback groups follow', () => {
+  const groups=projectGroups([{address:'a',groupKey:'b',project:'B'},{address:'x',groupKey:'bg',project:'Background'}]);
+  const result=withProjects(groups,[{id:'a',name:'A'},{id:'b',name:'B'}]);
+  assert.deepEqual(result.map(g=>[g.id,g.members.length,Boolean(g.project)]),[['a',0,true],['b',1,true],['bg',1,false]]);
+});
+
+test('closing a row targets its pane in split tabs, its tab otherwise, or the background terminal', () => {
+  const panes=[{tab:'t1',pane:'p1',terminal:'a'},{tab:'t2',pane:'p2',terminal:'b'},{tab:'t2',pane:'p3',terminal:'c'},{tab:'t2',pane:'m',terminal:null}];
+  assert.deepEqual(closeAction({address:'a',pane:'p1',tab:'t1'},panes),{command:'tab.close',args:{id:'t1'}});
+  assert.deepEqual(closeAction({address:'b',pane:'p2',tab:'t2'},panes),{command:'pane.close',args:{pane:'p2'}});
+  assert.deepEqual(closeAction({address:'kid',pane:null,tab:null},panes),{command:'terminal.kill',args:{terminal:'kid'}});
+});

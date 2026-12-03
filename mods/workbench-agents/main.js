@@ -4,7 +4,7 @@ import { frostedSelection } from "./selection.js";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, layout, theme, shared, setShared,
   run, props, nextCommand, checking, exec, window } from "herdr";
-import { agentRows, projectGroups, STATES, findNode } from "./model.js";
+import { agentRows, projectGroups, withProjects, closeAction, STATES, findNode } from "./model.js";
 import { createServices } from "./services.js";
 
 const KEY = "agent-workbench.";
@@ -43,6 +43,14 @@ export default class WorkbenchAgents extends View {
     else if (/^open-\d+$/.test(command)) {
       const row = this.rows()[Number(command.slice(5))-1];
       if (row) this.open(row);
+    }
+    else if (/^close-\d+$/.test(command)) {
+      const row = this.rows()[Number(command.slice(6))-1];
+      if (row) this.close(row);
+    }
+    else if (/^new-terminal-\d+$/.test(command)) {
+      const project = (shared(KEY + "projects") || [])[Number(command.slice(13))-1];
+      if (project) this.newTerminal(project.id);
     }
   }
 
@@ -98,6 +106,27 @@ export default class WorkbenchAgents extends View {
     run("workbench-nav.open-agent");
   }
 
+  newTerminal(projectId) {
+    setShared(KEY + "new-terminal-request", projectId);
+    run("workbench-nav.new-in-project");
+  }
+
+  close(row) {
+    // Re-read so a stale row never closes a terminal that has since moved.
+    const current = this.rows().find(a => a.address === row.address);
+    if (!current) return;
+    const {command, args} = closeAction(current, panes());
+    run(command, args);
+  }
+
+  iconButton(id, label, tip, action) {
+    const t = theme();
+    return div().id(id).size(18).flex_none().flex().items_center().justify_center().rounded(RADIUS.control)
+      .text_size(13).text_color(t.dim).cursor_pointer().hover(e => e.bg(t.hover).text_color(t.foreground)).tooltip(tip)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); action(); }).child(label);
+  }
+
   statusIcon(status, t) {
     if (status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
     if (status === "done") return svg("mods/workspace-chrome/check.svg").size(13).flex_none().text_color(t.done);
@@ -134,7 +163,8 @@ export default class WorkbenchAgents extends View {
       .child(div().flex_none().child(picture))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(a.title))
       .child(h_flex().id(`status-${a.address}`).w(14).h(18).flex_none().items_center().justify_center()
-        .tooltip(status).child(this.statusIcon(a.status,t)));
+        .tooltip(status).child(this.statusIcon(a.status,t)))
+      .child(this.iconButton(`close-${a.address}`, "×", "Close this terminal", () => this.close(a)));
   }
 
   serviceRow(s) {
@@ -153,7 +183,7 @@ export default class WorkbenchAgents extends View {
   }
 
   // Shared rounded list surface for both right-side panels.
-  listPanel(id, listId, groupPrefix, empty, groups, renderRow, footer = null) {
+  listPanel(id, listId, groupPrefix, empty, groups, renderRow, footer = null, groupAction = null) {
     const t = theme();
     return v_flex().id(id).size_full().min_h(0).p(WORKSPACE.outerInset).bg(t.canvas)
       .child(v_flex().flex_1().min_h(0).rounded(RADIUS.panel).overflow_hidden().bg(t.background)
@@ -163,7 +193,8 @@ export default class WorkbenchAgents extends View {
             h_flex().id(`${groupPrefix}-${group.id}`).h(26).flex_none().px(8).mt(index?8:0).gap(6).items_center()
               .tooltip(`${group.name}${group.machine ? ` · ${group.machine}` : ""}`)
               .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.muted).child(group.name))
-              .when(Boolean(group.machine), e=>e.child(div().max_w(90).truncate().text_size(10).text_color(t.dim).child(group.machine))),
+              .when(Boolean(group.machine), e=>e.child(div().max_w(90).truncate().text_size(10).text_color(t.dim).child(group.machine)))
+              .when(Boolean(groupAction && group.project), e=>e.child(groupAction(group))),
             ...group.members.map(renderRow),
           ])))
         .when(Boolean(footer), e => e.child(div().px(14).py(6).text_size(11).text_color(t.ansi1).truncate().tooltip(footer).child(footer))));
@@ -180,7 +211,9 @@ export default class WorkbenchAgents extends View {
       const context = {open:this.isOpen("agents"), size:node?.size, agents:rows.map(({address,title,status,project,projectId,pane,tab})=>({address,title,status,project,projectId,pane,tab}))};
       if (JSON.stringify(shared(KEY+"agents-context")) !== JSON.stringify(context)) setShared(KEY+"agents-context", context);
     }
-    return this.role === "rail" ? this.rail(rows) : this.listPanel("global-agents", "agents-list", "agent-project", "No agents in open projects",
-      projectGroups(rows), a => this.row(a));
+    if (this.role === "rail") return this.rail(rows);
+    const groups = withProjects(projectGroups(rows), shared(KEY + "projects") || []);
+    return this.listPanel("global-agents", "agents-list", "agent-project", "No open projects", groups, a => this.row(a), null,
+      group => this.iconButton(`new-terminal-${group.id}`, "+", `New terminal in ${group.name}`, () => this.newTerminal(group.id)));
   }
 }

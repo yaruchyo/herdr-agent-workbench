@@ -308,6 +308,17 @@ export default class Navigation extends View {
     run("workbench-nav.create-terminal");
   }
 
+  // Agents panel +: select that project first so the dock shows the new terminal.
+  newTerminalIn(projectId) {
+    const project=(get("projects")||[]).find(p=>p.id===projectId);
+    if(!project)return;
+    if(project.id!==get("project")){
+      if(get("git-busy"))return;
+      this.chooseProject(project);
+    }
+    if(visibleProject()?.id===project.id)this.newTerminal();
+  }
+
   launchTerminals(cx) {
     for(const request of get("terminal-creations")||[]) {
       if(request.status!=="queued")continue;
@@ -587,6 +598,7 @@ export default class Navigation extends View {
     else if(id==="reopen-project")this.reopenProject((get("closed-projects")||[]).at(-1));
     else if(id==="open-project")this.addProject(cx);
     else if(id==="new") this.newTerminal();
+    else if(id==="new-in-project") { const projectId=get("new-terminal-request");put("new-terminal-request",null);this.newTerminalIn(projectId); }
     else if(id==="create-terminal") this.launchTerminals(cx);
     else if(id==="refresh-repositories") {put("repositories-refresh",(get("repositories-refresh")||0)+1);this.repositories.refresh(cx);}
     else if(id==="worktrees" || id==="branches") this.dock(id);
