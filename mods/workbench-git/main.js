@@ -1388,38 +1388,6 @@ export default class GitUi extends View {
       .child(div().text_size(11).text_color(t.ansi1).child(`−${file.del}`));
   }
 
-  legacyFileHeader(item,t) {
-    const file=this.byPath.get(item.path);if(!file)return div();
-    const slash = file.path.lastIndexOf("/"), name = file.path.slice(slash + 1), folder = slash < 0 ? "" : file.path.slice(0, slash + 1);
-    const count = this.commentCount.get(file.path) ?? 0;
-    const copyAt = this.copyX(file) - NAME_X, copied = this.copied === file.path, viewed = this.viewedNow?.has(file.path) ?? false;
-    return h_flex().w_full().h(SIZE.header).pl(HEADER_PAD).pr(HEADER_RIGHT).gap(GAP).items_center().bg(t.chrome).border_t(1).border_b(1).border_color(t.border).text_size(13).cursor_pointer()
-      .child(svg(icon(item.open ? "chevron-down" : "chevron-right")).size(CHEVRON).flex_none().text_color(t.dim))
-      .child(this.checkbox(file.staged, t))
-      .child(svg(icon("file")).size(14).flex_none().text_color(t.muted))
-      .child(h_flex().flex_1().min_w(0).h_full().gap(10).items_center().relative()
-        .child(div().flex_none().text_color(this.statusColor(file,t)).child(name))
-        .when(Boolean(folder), (e) => e.child(div().min_w(0).truncate().text_color(t.dim).child(folder)))
-        .child(div().w(COPY).flex_none())
-        // Over the name and path, a layer that shows the copy button while the
-        // pointer is on it (a hover style: rows can't have handlers).
-        .child(h_flex().absolute().top_0().left_0().h_full().w(copyAt + COPY).pl(copyAt).items_center()
-          .when(!copied, (e) => e.opacity(0).hover((s) => s.opacity(1)))
-          .child(div().size(COPY).flex_none().rounded(RADIUS.control).flex().items_center().justify_center().hover((s) => s.bg(t.hover))
-            .child(svg(icon(copied ? "check" : "copy")).size(13).text_color(copied ? t.ansi2 : t.muted)))))
-      .when(file.add > 0, (e) => e.child(div().flex_none().text_color(t.ansi2).child(`+${file.add}`)))
-      .when(file.del > 0, (e) => e.child(div().flex_none().text_color(t.ansi1).child(`−${file.del}`)))
-      .when(file.add + file.del > 0, (e) => e.child(this.statBar(file, t)))
-      .child(h_flex().w(VIEWED).h(24).flex_none().px(8).gap(6).items_center().rounded(RADIUS.control).border_1()
-        .border_color(viewed ? t.muted : t.border).bg(viewed ? t.selected : t.chrome).hover((s) => s.bg(viewed ? t.selected : t.hover))
-        .child(div().size(14).flex_none().rounded(RADIUS.checkbox).border_1().border_color(viewed ? t.foreground : t.input).bg(viewed ? t.foreground : t.background).flex().items_center().justify_center()
-          .when(viewed, (e) => e.child(svg(icon("check")).size(11).text_color(t.background))))
-        .child(div().text_size(12).text_color(viewed ? t.foreground : t.muted).child("Viewed")))
-      .child(h_flex().w(COMMENT_ZONE).flex_none().gap(4).items_center().justify_end()
-        .when(count > 0, (e) => e.child(div().text_size(11).text_color(t.foreground).child(String(count))))
-        .child(svg(icon("comment")).size(14).text_color(count ? t.foreground : t.dim)));
-  }
-
   // Added and removed lines as a share of five blocks, rounded down; the rest
   // stay neutral.
   statBar(file, t) {
@@ -1501,46 +1469,6 @@ export default class GitUi extends View {
         .child(svg(icon("rollback")).size(16)))
       .child(tool("show-diff","diff","Show Diff",Boolean(this.selected),cx=>this.showDiff(cx)))
       .child(this.groupingMenu(t));
-  }
-
-  legacyToolbar(t) {
-    const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
-    const file = this.byPath.get(this.currentFile()), name = file?.path.split("/").pop();
-    const anyOpen = this.order.some((path) => this.items[this.headerIndex.get(path)]?.open);
-    const ready = Boolean(this.root) && !this.busy && this.matchesReview();
-    const tool = (id, iconName, tip, enabled, active, action) => div().id(id).size(28).flex_none().rounded(RADIUS.control).flex().items_center().justify_center()
-      .tooltip(tip)
-      .when(enabled, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => action(cx)))
-      .when(active, (e) => frostedSelection(e,t,28).hover(s=>s.bg(t.selected)))
-      .child(svg(icon(iconName)).size(16).text_color(active ? t.foreground : enabled ? t.muted : t.dim));
-    const action = (id, label, tip, enabled, run) => div().id(id).h(28).px(8).flex().flex_none().items_center().rounded(RADIUS.control).text_size(13)
-      .text_color(enabled ? t.foreground : t.dim)
-      .when(Boolean(tip), (e) => e.tooltip(tip))
-      .when(enabled, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => run(cx)))
-      .child(label);
-    const divider = () => div().w(1).h(18).flex_none().mx(6).bg(t.border);
-    const total = this.files.length, seen = this.viewedNow?.size ?? 0;
-    return h_flex().id("octo-git-toolbar").h(40).flex_none().px(8).gap(2).items_center().border_b(1).border_color(t.border)
-      .child(tool("octo-git-panel", "panel-left", this.panel ? "Hide files" : "Show files", true, false, (cx) => { this.panel = !this.panel; cx.notify(); }))
-      .child(divider())
-      .child(tool("octo-git-fold", "chevrons-up-down", anyOpen ? "Collapse all files" : "Expand all files", this.order.length > 0, false, (cx) => this.foldAll(!anyOpen, cx)))
-      .child(tool("octo-git-unified", "rows", "Unified view", true, this.layout === "unified", (cx) => this.setLayout("unified", cx)))
-      .child(tool("octo-git-split", "columns", "Split view", true, this.layout === "split", (cx) => this.setLayout("split", cx)))
-      .child(div().flex_1())
-      .when(total > 0, (e) => e.child(h_flex().gap(8).items_center()
-        .child(div().w(48).h(4).flex_none().rounded(RADIUS.detail).bg(t.input).child(div().h_full().rounded(RADIUS.detail).bg(t.muted).w(Math.round((48 * seen) / total))))
-        .child(div().text_size(12).text_color(t.muted).child(`${seen} / ${total} viewed`)))
-        .child(divider()))
-      .child(div().text_size(12).text_color(t.ansi2).child(`+${add.toLocaleString()}`))
-      .child(div().ml(6).text_size(12).text_color(t.ansi1).child(`−${del.toLocaleString()}`))
-      .child(divider())
-      .child(tool("octo-git-prev", "arrow-up", "Previous change", Boolean(this.changeTarget(-1)), false, (cx) => this.stepChange(-1, cx)))
-      .child(tool("octo-git-next", "arrow-down", "Next change", Boolean(this.changeTarget(1)), false, (cx) => this.stepChange(1, cx)))
-      .child(divider())
-      .child(action("octo-git-stage", "Stage", file ? `Stage ${name}` : "", ready && Boolean(file) && file.staged !== "all", (cx) => this.stage([this.currentFile()], true, cx)))
-      .child(action("octo-git-unstage", "Unstage", file ? `Unstage ${name}` : "", ready && Boolean(file) && file.staged !== "none", (cx) => this.stage([this.currentFile()], false, cx)))
-      .child(divider())
-      .child(action("octo-git-stage-all", "Stage All", "Stage every changed file", ready && this.files.some((f) => f.staged !== "all"), (cx) => this.stage(this.files.map((f) => f.path), true, cx)));
   }
 
   agentIcon(program, t) {
