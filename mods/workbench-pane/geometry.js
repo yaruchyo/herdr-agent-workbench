@@ -1,0 +1,55 @@
+// GENERATED from ui/geometry.json; run scripts/sync-workbench-ui.py after changes.
+export const RADIUS = Object.freeze({
+  "panel": 10,
+  "control": 13,
+  "checkbox": 3,
+  "detail": 2,
+  "circle": 9999
+});
+export const TABS = Object.freeze({
+  "height": 30,
+  "inset": 2,
+  "gap": 2,
+  "paddingX": 10,
+  "contentGap": 6,
+  "minWidth": 70,
+  "maxWidth": 260,
+  "fontFamily": "",
+  "fontSize": 12,
+  "fontWeight": 400,
+  "lineHeight": 16,
+  "iconSize": 16,
+  "closeSize": 18,
+  "closeIconSize": 14,
+  "statusSize": 12
+});
+export const CHROME = Object.freeze({
+  "railWidth": 42,
+  "railGap": 2,
+  "dockGap": 2,
+  "terminalHeaderHeight": 36,
+  "terminalTabOffsetY": 1.5,
+  "terminalPaddingX": 10,
+  "terminalPaddingY": 2,
+  "regionDivider": 2,
+  "panelInset": 4,
+  "titlebarHeight": 36,
+  "titlebarRightInset": 10,
+  "titlebarDragWidth": 18,
+  "windowControlsWidth": 82,
+  "windowControlsInset": 8,
+  "windowControlHitSize": 22,
+  "windowControlSize": 14,
+  "projectTabHeight": 30,
+  "projectRowInset": 3,
+  "projectTabGap": 6
+});
+export const WORKSPACE = Object.freeze({
+  "initialLeft": 290,
+  "minLeft": 240,
+  "maxLeft": 600,
+  "minPreview": 100,
+  "gutter": 3,
+  "outerInset": 2
+});
+export const FILE_TABS = TABS;

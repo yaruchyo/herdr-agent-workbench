@@ -1,0 +1,67 @@
+{
+  "id": "root",
+  "type": "column",
+  "titlebar": "none",
+  "theme": "workbench-jetbrains-dark",
+  "font_size": 12,
+  "font_weight": 100,
+  "terminal_padding": [10,2],
+  "traffic_lights": [16, 15],
+  "background": "canvas",
+  "padding": 4,
+  "gap": 4,
+  "preview": "layouts/agent-workbench.svg",
+  "resizable": false,
+  "children": [
+    {"id":"projects","type":"block","padding":0,"size":{"px":36},"window_drag":true,"content":{"mod":"workbench-nav","props":{"role":"projects"}}},
+    {"id":"workspace-shell","type":"row","resizable":false,"gap":2,"children":[
+    {"id":"work-and-agents","type":"row","divider":{"width":2,"color":"canvas","hover":"muted","active":"muted"},"children":[
+    {
+      "id":"workspace-view","type":"stack","active":"workspace",
+      "children":[
+        {"id":"welcome","type":"block","content":{"mod":"workbench-nav","props":{"role":"welcome"}}},
+        {"id":"workspace","type":"column","resizable":false,"children":[
+        {
+          "id":"vertical-split","type":"column","divider":{"width":2,"color":"canvas","hover":"muted","active":"muted"},
+          "children":[
+            {
+              "id":"review-area","type":"row","size":{"weight":3},"min":48,"gap":2,"resizable":false,
+              "children":[
+                {"id":"review-rail","type":"block","size":{"px":42},"content":{"mod":"workbench-nav","props":{"role":"review-rail"}}},
+                {"id":"review-view","type":"stack","active":"git","radius":10,"children":[
+                  {"id":"git","type":"block","content":{"mod":"workbench-git","props":{"pinned":true}}},
+                  {"id":"files","type":"block","content":{"mod":"workbench-files"}}
+                ]}
+              ]
+            },
+            {
+              "id":"bottom-dock","type":"row","resizable":false,"size":{"weight":2},"min":132,"gap":2,
+              "children":[
+                {"id":"dock-rail","type":"block","size":{"px":42},"content":{"mod":"workbench-nav","props":{"role":"dock-rail"}}},
+                {"id":"dock-view","type":"stack","active":"terminals","radius":10,"children":[
+                  {"id":"terminals","type":"column","padding":2,"background":"canvas","resizable":false,"gap":2,"children":[
+                   {"id":"terminal-surface","type":"column","background":"background","radius":10,"resizable":false,"gap":0,"children":[
+                    {"id":"terminal-tabs","type":"block","size":{"px":36},"content":{"mod":"workbench-nav","props":{"role":"terminals"}}},
+                    {"id":"terminal-panel","type":"stack","active":"terminal-content","children":[
+                      {"id":"terminal-content","type":"block","radius":10,"padding":[0,3],"background":"background","terminal_padding":[10,2],"content":{"tab":"active","pane":{"gap":6,"radius":10,"lone":false,"background":"background","border":{"width":1,"color":"border"},"focus":{"width":1,"color":"muted"},"header":{"content":{"mod":"workbench-pane"},"height":24,"position":"top","reveal":"always"}}}},
+                       {"id":"terminal-empty","type":"block","content":{"mod":"workbench-nav","props":{"role":"terminal-empty"}}},
+                       {"id":"terminal-starting","type":"block","content":{"mod":"workbench-nav","props":{"role":"terminal-starting"}}}
+                    ]}
+                   ]}
+                  ]},
+                  {"id":"branches","type":"block","content":{"mod":"workbench-branches"}},
+                  {"id":"worktrees","type":"block","content":{"mod":"workbench-worktrees"}}
+                ]}
+              ]
+            }
+          ]
+        } ]}
+      ]
+    },
+    {"id":"agents-panel","type":"block","size":{"px":320},"min":260,"max":520,"hidden":true,"radius":10,"content":{"mod":"workbench-agents","props":{"role":"panel"}}}
+    ]},
+    {"id":"right-rail","type":"block","size":{"px":42},"content":{"mod":"workbench-agents","props":{"role":"rail"}}}
+    ]},
+    {"id":"status","type":"block","size":{"px":24},"radius":10,"content":{"mod":"workspace-status"}}
+  ]
+}

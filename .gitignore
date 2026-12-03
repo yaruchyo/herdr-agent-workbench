@@ -1,0 +1,7 @@
+.DS_Store
+.build/
+__pycache__/
+*.pyc
+*.d.ts
+mods/*/jsconfig.json
+mods/*/file-actions-macos

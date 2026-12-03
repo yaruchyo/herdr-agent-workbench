@@ -1,0 +1,48 @@
+{
+  "layout:agent-workbench": {
+    "cmd-shift-g": "workbench-nav.git",
+    "cmd-0": "workbench-nav.git",
+    "alt-f12": "workbench-nav.terminals",
+    "cmd-t": "workbench-nav.new",
+    "ctrl-tab": "workbench-nav.next",
+    "ctrl-shift-tab": "workbench-nav.prev",
+    "cmd-shift-]": "workbench-nav.next",
+    "cmd-shift-[": "workbench-nav.prev",
+    "cmd-alt-]": "workbench-nav.project-next",
+    "cmd-alt-[": "workbench-nav.project-prev",
+    "cmd-1": "workbench-nav.terminal-1",
+    "cmd-2": "workbench-nav.terminal-2",
+    "cmd-3": "workbench-nav.terminal-3",
+    "cmd-4": "workbench-nav.terminal-4",
+    "cmd-5": "workbench-nav.terminal-5",
+    "cmd-6": "workbench-nav.terminal-6",
+    "cmd-7": "workbench-nav.terminal-7",
+    "cmd-8": "workbench-nav.terminal-8",
+    "cmd-9": "workbench-nav.terminal-9",
+    "ctrl-1": "workbench-nav.project-1",
+    "ctrl-2": "workbench-nav.project-2",
+    "ctrl-3": "workbench-nav.project-3",
+    "ctrl-4": "workbench-nav.project-4",
+    "ctrl-5": "workbench-nav.project-5"
+  },
+  "mod:workbench-git": {
+    "f7": "workbench-git.next-change",
+    "shift-f7": "workbench-git.previous-change",
+    "alt-right": "workbench-git.next-file",
+    "alt-left": "workbench-git.previous-file",
+    "f4": "workbench-git.source",
+    "cmd-d": "workbench-git.show-diff"
+  },
+  "mod:workbench-files": {
+    "cmd-w": "workbench-files.close-file",
+    "cmd-s": "workbench-files.save",
+    "ctrl-tab": "workbench-files.next-file",
+    "ctrl-shift-tab": "workbench-files.previous-file",
+    "cmd-shift-]": "workbench-files.next-file",
+    "cmd-shift-[": "workbench-files.previous-file",
+    "cmd-shift-v": "workbench-files.cycle-preview",
+    "cmd-shift-t": "workbench-files.reopen-file",
+    "cmd-z": "workbench-files.undo",
+    "cmd-shift-z": "workbench-files.redo"
+  }
+}

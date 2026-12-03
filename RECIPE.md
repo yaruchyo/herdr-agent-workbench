@@ -1,0 +1,115 @@
+# Agent Workbench
+
+A dark, PyCharm-inspired Herdr window with project tabs across the top, an editor
+or Commit view above the terminal dock, and a project-grouped Agents panel on the
+right. Git history and worktrees occupy the same lower dock as terminals.
+
+![Agent Workbench layout](layouts/agent-workbench.svg)
+
+## What you see
+
+- A 36 px project bar holds macOS window controls, draggable project tabs, an
+  Open/Reopen Project button, and Settings.
+- A 42 px left rail selects Project or Commit above the horizontal divider.
+  The lower rail selects Git, Worktrees, or Terminal.
+- Project has a file tree and tabbed editor with nested split groups. Commit has
+  a grouped changes tree, checkboxes, a resizable message field, and a diff view.
+- Terminal tabs sit in a 36 px header above native Herdr terminals. Split panes
+  have compact headers with split, zoom, and close controls.
+- Git shows branches, a colored commit graph, and commit details in resizable
+  columns. Worktrees lists physical checkouts, including the original project.
+- The right rail toggles a resizable Agents panel. Rows are grouped by open
+  project, with a small status indicator beside each agent.
+- The shipped Herdr status bar sits at the bottom.
+
+The theme uses charcoal `canvas` (#24262a), dark content (#191a1c), muted labels,
+and gray selected controls (#2c2e33). Selected tabs/tools have a subtle native
+gradient. Panels use 10 px corners; controls use 13 px corners. Shared UI labels
+use 12 px type. Terminal defaults are 12 px and weight 100.
+
+Exact geometry lives in `ui/geometry.json`; semantic color roles are in `COLORS.md`.
+
+## How it behaves
+
+- Open Folder resolves a project's real directory and Git identity. Reopening
+  reuses its sessions. Closing a project hides it while terminals keep running.
+- Project and terminal tabs reorder by dragging, with native spring motion.
+  The + next to terminals starts a shell in the selected checkout.
+- The editor retains open files, supports split groups and Markdown modes, and
+  saves local edits automatically. External edit conflicts retain the buffer.
+- File-tree context menus support rename, copy, paste, duplicate, and macOS Trash.
+- Clicking a changed file browses its diff. Checkboxes and Space stage/unstage.
+  Commit uses the staged index. Diff blocks support restore and undo operations.
+- Branch context menus expose star, checkout, create, update, push, rename, and
+  local deletion. Worktree deletion has its own confirmation.
+- Working agents show a spinner; blocked agents show that input is needed;
+  completed agents show completion until viewed; idle/unknown states remain
+  distinct. Status changes keep the project/terminal ordering stable.
+- Agent clicks focus the existing terminal; background agents can open in peek.
+  Closed projects are excluded from the workbench's Agents list.
+- Keyboard bindings are scoped to `layout:agent-workbench`, `mod:workbench-git`,
+  and `mod:workbench-files`. See `keys.json` for the exact mappings.
+
+## Built from
+
+`layouts/agent-workbench.json` is a root column: project bar, workspace shell,
+and status bar. The shell contains the Project/Commit and lower dock stacks,
+Agents panel, and right rail. Native tab content renders terminals.
+
+| Mod | Responsibility |
+| --- | --- |
+| `workbench-nav` | Projects, terminal creation/selection, tool rails, window controls |
+| `workbench-files` | File tree, editor, Markdown, local file actions |
+| `workbench-git` | Changes, staging, commits, diffs, review comments |
+| `workbench-branches` | Branch actions, history, graph, checkout helpers |
+| `workbench-worktrees` | Physical checkout selection and removal |
+| `workbench-pane` | Split-terminal headers |
+| `workbench-agents` | Project-grouped agent list and right rail |
+
+Navigation roles come from `props().role`: `projects`, `welcome`, `terminals`,
+`review-rail`, `dock-rail`, `terminal-empty`, and `terminal-starting`. Agents uses
+`panel` and `rail`; pane headers receive the native pane identity.
+
+The mods use Herdr's live spaces, panes, agents, terminals, theme, and shared
+state. Actions use `run`, `exec`, and `hc`; state uses `setShared` and mod-local
+storage. Common UI modules are generated into each mod by
+`scripts/sync-workbench-ui.py`.
+
+Git and Python helpers read repositories and perform explicit Git operations.
+`file-actions.swift` builds the macOS file/clipboard/Trash helper. The standalone
+Python graph engine needs no Java runtime. Markdown can load web images and open
+links; Git fetch/push use the configured network remotes. Source attributions
+are in `NOTICE.md` and the component notices.
+
+Built-in dependencies are `workspace-status`, `menu`, icons from `pane` and
+`workspace-chrome`, and Herdr's program icons. Install with `./install.sh`.
+
+## Watch out
+
+- This build was used with Herdr 0.1.18 on macOS Apple Silicon. Read the installed
+  guide and type declarations when adapting to another version.
+- Shared imports must stay within each mod folder. Keep generated copies current.
+- Asset paths and commands include mod names. Keep references consistent if a
+  folder must be renamed for another installation.
+- Native checks need `checking()` guards before helpers and writes. Exercise
+  populated panels too; initial render checks cannot cover every interaction.
+- Use `"16px"` for a 16 px line height; a bare numeric value is a multiplier.
+- Node-level terminal appearance is ignored in the tested version; root-level
+  terminal defaults matter. The theme picker can override the bundled theme.
+- Remote editor files are read-only. Editable text is limited to 1 MiB.
+- The inherited unified-diff renderer has bounded file/row counts and a
+  10,000-entry native virtual-list ceiling. See `mods/workbench-git/main.js`.
+- Session state and local backups are managed by the installed app. Historical
+  fixture paths in component notes are not part of this distribution.
+
+## Done when
+
+- `python3 -B scripts/sync-workbench-ui.py --check` passes.
+- `./install.sh` builds the helper and all seven `herdr-app check` calls pass.
+- Herdr can select this layout and reports no runtime errors.
+- Opening, closing, and reopening a project reuses its running terminals.
+- Project/Commit, Git/Worktrees/Terminal, and Agents switch and resize correctly.
+- File editing, Markdown, and tab dragging work in a disposable project.
+- A disposable Git repository supports staging, commit, diff browsing, branch
+  history, and worktree selection.
+- Theme changes retain readable labels, selections, Git colors, and agent states.

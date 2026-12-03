@@ -1,0 +1,18 @@
+# Component sources
+
+- The Git panel adapts [eduarddotgg/herdr-mods](https://github.com/eduarddotgg/herdr-mods)
+  at `952fa5f0e5d0fccba27090fd6c4d20b177f2e451`.
+  Its icon terms are in `mods/workbench-git/LICENSE-lucide.txt`.
+  A source-code license for that revision has not yet been established.
+- The Project panel started from Herdr's Files mod. Editor, Markdown, theme, and
+  icon origins are recorded in `mods/workbench-files/NOTICE.md`, with the
+  accompanying Apache-2.0 and MIT license texts.
+- JetBrains navigation icons and their source URLs are recorded in
+  `mods/workbench-nav/icons/NOTICE.txt` and `LICENSE.txt`.
+- Graph compatibility references and Apache-2.0 terms are recorded in
+  `mods/workbench-branches/GRAPH-NOTICE.txt` and `GRAPH-LICENSE.txt`.
+- Tab interaction references are recorded in `mods/workbench-nav/TAB-DRAG.md`.
+- Built-in Herdr mods and program icons are supplied by the installed Herdr app.
+
+These notices describe the bundled components. A license for the combined project
+will be chosen when its publication is prepared.

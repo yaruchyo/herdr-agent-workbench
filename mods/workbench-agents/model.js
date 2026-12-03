@@ -1,0 +1,88 @@
+// AgentInfo owns attention state: a viewed completion is idle, not still done.
+export const STATES = [
+  {id:"blocked", label:"Needs input"},
+  {id:"done", label:"Completed"},
+  {id:"working", label:"Running"},
+  {id:"idle", label:"Idle"},
+  {id:"unknown", label:"Status unavailable"},
+];
+export const statusOf = value => value === "error" ? "blocked" :
+  STATES.some(s => s.id === value) ? value : "unknown";
+const clean = value => (value || "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|[✦✧⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✓✔◉●○]\s*[-·:]?\s*)+/u, "").trim();
+const basename = path => (path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+
+export function agentRows({agents = [], terminals = [], panes = [], spaces = [], catalog = [], closedProjects = [], terminalOwners = {}}) {
+  const paneByTerminal = new Map(panes.filter(p => p.terminal).map(p => [p.terminal, p]));
+  const terminalByAddress = new Map(terminals.map(t => [t.address, t]));
+  const tabs = new Map(spaces.flatMap(s => s.tabs.map(t => [t.id, {...t, space:s}])));
+  const projectByTab = new Map(catalog.flatMap(p => p.tabs.map(t => [t.tab, p])));
+  const projectById = new Map(catalog.map(p=>[p.id,p])), closed = new Set(closedProjects);
+  const source = new Map(agents.map(a => [a.address, a]));
+  // Include reported agents without a pane (including background sub-agents).
+  for (const t of terminals) {
+    if (t.state !== "live" || !t.program?.agent || source.has(t.address)) continue;
+    const pane = paneByTerminal.get(t.address);
+    source.set(t.address, {...t, pane:pane?.pane, tab:pane?.tab, status:t.status});
+  }
+  const projectFor = (a, visited = new Set()) => {
+    if (!a || visited.has(a.address)) return null;
+    visited.add(a.address);
+    const tab = a.tab || paneByTerminal.get(a.address)?.tab;
+    return projectByTab.get(tab) || projectById.get(terminalOwners[tab]) || projectFor(terminalByAddress.get(a.address)?.parent ?
+      source.get(terminalByAddress.get(a.address).parent) || terminalByAddress.get(terminalByAddress.get(a.address).parent) : null, visited);
+  };
+  const rows = [...source.values()].filter(a => {
+    const terminal = terminalByAddress.get(a.address);
+    return !terminal || terminal.state === "live";
+  }).map(a => {
+    const pane = paneByTerminal.get(a.address), terminal = terminalByAddress.get(a.address);
+    const tabId = pane?.tab || a.tab, tab = tabs.get(tabId), project = projectFor({...a, tab:tabId});
+    const program = a.program || pane?.program || terminal?.program;
+    const reportedTitle = clean(pane?.title || a.title || terminal?.name);
+    const informative = reportedTitle && reportedTitle !== a.address && reportedTitle !== program?.name &&
+      reportedTitle.toLowerCase() !== program?.key && !/^[~/]|^[A-Za-z]:[\\/]/.test(reportedTitle) && !reportedTitle.includes("@");
+    const title = pane?.name || a.pane_name || (tab?.named && tab.name !== program?.name ? tab.name :
+      informative ? reportedTitle : `${program?.name || "Agent"}${tab ? ` · Terminal ${tab.index || a.tab_index || tab.name}` : ""}`);
+    const cwd = pane?.cwd || terminal?.cwd;
+    const machine = project?.on || tab?.space.machine || (a.address.includes("/") ? a.address.split("/")[0] : null);
+    return {address:a.address, pane:pane?.pane || a.pane || null, tab:tabId || null,
+      groupKey:project?.id || JSON.stringify([machine,tab?.space.id || a.space || cwd || "background"]),
+      projectId:project?.id || null, project:project?.name || tab?.space.name || a.space_name || basename(cwd) || "Background",
+      title, program, status:statusOf(a.status), cwd, machine, parent:terminal?.parent || null};
+  }).filter(row=>!closed.has(row.projectId));
+  // Resolve against the full catalog first: otherwise a closed project's
+  // agents and background children leak back into the list as unknown groups.
+  // The catalog already follows project-tab order and carries each project's
+  // live, reordered terminal tabs. Status and title never affect placement.
+  const ordered = [], emitted = new Set();
+  const append = row => {
+    if (!row || emitted.has(row.address)) return;
+    emitted.add(row.address);ordered.push(row);
+    // A background child has no tab; put it directly after its parent.
+    for (const child of rows) if (!child.tab && child.parent === row.address) append(child);
+  };
+  const inTabOrder = members => {
+    for (const pane of panes) append(members.find(row => row.address === pane.terminal));
+    for (const row of members) append(row);
+  };
+  for (const project of catalog) {
+    for (const tab of project.tabs) inTabOrder(rows.filter(row => row.projectId === project.id && row.tab === tab.tab));
+    for (const row of rows) if (row.projectId === project.id) append(row);
+  }
+  for (const group of projectGroups(rows)) inTabOrder(group.members);
+  // Group fallback/background rows too, while retaining first-seen group order.
+  return projectGroups(ordered).flatMap(group => group.members);
+}
+
+export function projectGroups(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const id = row.groupKey || row.projectId || JSON.stringify([row.machine || null,row.project]);
+    if (!groups.has(id)) groups.set(id,{id,name:row.project,machine:row.machine,members:[]});
+    groups.get(id).members.push(row);
+  }
+  return [...groups.values()];
+}
+
+export const findNode = (node, id) => node?.id === id ? node :
+  (node?.children || []).map(child => findNode(child, id)).find(Boolean);

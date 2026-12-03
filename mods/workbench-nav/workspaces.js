@@ -1,0 +1,104 @@
+// GENERATED from ui/workspaces.js; run scripts/sync-workbench-ui.py after changes.
+import {shared,setShared,run} from 'herdr';
+import {featureWorkspaces,checkoutWorkspaces,workspaceSelection,workspaceKey} from './workspace-model.js';
+const get=k=>shared('agent-workbench.'+k);
+export const workspaceProject=()=> (get('projects')||[]).find(p=>p.id===get('project'));
+export const allWorkspaces=()=>featureWorkspaces(workspaceProject(),get('repositories')?.[get('project')]?.repositories||[],get('feature-workspaces')?.[get('project')]||[]);
+export const allCheckoutWorkspaces=()=>checkoutWorkspaces(workspaceProject(),get('repositories')?.[get('project')]?.repositories||[],get('feature-workspaces')?.[get('project')]||[]);
+export const activeWorkspace=()=>workspaceSelection(workspaceProject(),get('repositories'),get('feature-workspaces'),get('workspace-selections'),get('git-filters'));
+export const activeWorkspaceKey=()=>workspaceKey(activeWorkspace());
+export function selectWorkspace(id) {
+  if(get('git-busy')||![...allCheckoutWorkspaces(),...allWorkspaces()].some(w=>w.id===id))return false;
+  const project=workspaceProject();
+  setShared('agent-workbench.workspace-selections',{...(get('workspace-selections')||{}),[project.id]:id});
+  const selected=activeWorkspace();
+  setShared('agent-workbench.workspace-launch-roots',{...(get('workspace-launch-roots')||{}),[project.id]:{cwd:selected?.root||project.root,on:project.on||null}});
+  return true;
+}
+
+export function workspaceLocation() {
+  const project=workspaceProject(),selected=activeWorkspace();
+  if(!project||!selected||!get('repositories')?.[project.id]&&!get('workspace-selections')?.[project.id])return null;
+  return {cwd:selected.unavailable?null:selected.root||selected.members[0]?.cwd||null,
+    on:project.on||null,project:project.id,name:selected.name,workspace:selected.id};
+}
+export function registerWorkspace(project,workspace) {
+  const saved=get('feature-workspaces')||{};
+  const prior=(saved[project.id]||[]).find(w=>w.id===workspace.id);
+  const members=[...(prior?.members||[]).filter(m=>!workspace.members.some(n=>n.repository===m.repository)),...workspace.members];
+  workspace={...workspace,members};
+  setShared('agent-workbench.feature-workspaces',{...saved,[project.id]:[...(saved[project.id]||[]).filter(w=>w.id!==workspace.id),workspace]});
+  const inventory=get('repositories')||{},scan=inventory[project.id];
+  if(scan)setShared('agent-workbench.repositories',{...inventory,[project.id]:{...scan,repositories:scan.repositories.map(repo=>{
+    const member=workspace.members.find(m=>m.repository===repo.id);
+    if(!member)return repo;
+    const known=repo.worktrees.some(w=>w.path===member.cwd);
+    return {...repo,worktrees:known?repo.worktrees.map(w=>w.path===member.cwd?{...w,branch:member.branch}:w):[...repo.worktrees,{path:member.cwd,branch:member.branch}]};
+  })}});
+  run('workbench-nav.refresh-repositories',{});
+}
+
+export function renameWorkspaceBranches(project,oldName,newName,results) {
+  const ids=new Set(results.filter(r=>r.ok).map(r=>r.repository));if(!ids.size)return;
+  const oldId='branch:'+oldName,newId='branch:'+newName,all=get('feature-workspaces')||{},saved=all[project.id]||[];
+  const previous=saved.find(w=>w.id===oldId),destination=saved.find(w=>w.id===newId);
+  if(previous){
+    const moved=previous.members.filter(m=>ids.has(m.repository)).map(m=>({...m,branch:newName})),remaining=previous.members.filter(m=>!ids.has(m.repository));
+    const next=saved.filter(w=>w.id!==oldId&&w.id!==newId);
+    if(remaining.length)next.push({...previous,members:remaining});
+    if(moved.length)next.push({...previous,...destination,id:newId,name:newName,
+      members:[...(destination?.members||[]).filter(m=>!ids.has(m.repository)),...moved]});
+    else if(destination)next.push(destination);
+    setShared('agent-workbench.feature-workspaces',{...all,[project.id]:next});
+  }
+  const inventory=get('repositories')||{},scan=inventory[project.id];
+  if(scan)setShared('agent-workbench.repositories',{...inventory,[project.id]:{...scan,repositories:scan.repositories.map(repo=>!ids.has(repo.id)?repo:{...repo,
+    refs:(repo.refs||[]).map(r=>r.kind==='local'&&r.name===oldName?{...r,name:newName,full:'refs/heads/'+newName}:r),
+    worktrees:repo.worktrees.map(w=>w.branch===oldName?{...w,branch:newName}:w)})}});
+  const selections=get('workspace-selections')||{};
+  if(selections[project.id]===oldId||selections[project.id]==='main'&&oldName==='main')
+    setShared('agent-workbench.workspace-selections',{...selections,[project.id]:newId});
+  const stars=get('branch-stars')||{},savedStars=Array.isArray(stars[project.id])?stars[project.id]:[];
+  if(savedStars.includes('local:'+oldName)){
+    const remains=get('repositories')?.[project.id]?.repositories.some(r=>r.refs?.some(ref=>ref.kind==='local'&&ref.name===oldName));
+    setShared('agent-workbench.branch-stars',{...stars,[project.id]:[...new Set([...savedStars.filter(s=>remains||s!=='local:'+oldName),'local:'+newName])]});
+  }
+}
+
+export function deleteWorkspaceBranches(project,name,results){
+  const ids=new Set(results.filter(r=>r.ok).map(r=>r.repository));if(!ids.size)return;
+  const inventory=get('repositories')||{},scan=inventory[project.id];
+  if(scan)setShared('agent-workbench.repositories',{...inventory,[project.id]:{...scan,repositories:scan.repositories.map(repo=>!ids.has(repo.id)?repo:{...repo,
+    refs:(repo.refs||[]).filter(r=>r.kind!=='local'||r.name!==name)})}});
+  const all=get('feature-workspaces')||{};
+  setShared('agent-workbench.feature-workspaces',{...all,[project.id]:(all[project.id]||[]).map(w=>w.id!=='branch:'+name?w:
+    {...w,members:w.members.filter(m=>!ids.has(m.repository))}).filter(w=>w.id!=='branch:'+name||w.members.length)});
+  const remains=get('repositories')?.[project.id]?.repositories.some(r=>r.refs?.some(ref=>ref.kind==='local'&&ref.name===name));
+  if(!remains){
+    const stars=get('branch-stars')||{},saved=Array.isArray(stars[project.id])?stars[project.id]:[];
+    if(saved.includes('local:'+name))setShared('agent-workbench.branch-stars',{...stars,[project.id]:saved.filter(s=>s!=='local:'+name)});
+    const selections=get('workspace-selections')||{};
+    if(selections[project.id]==='branch:'+name||selections[project.id]==='main'&&name==='main'){
+      const primary=checkoutWorkspaces(project,get('repositories')?.[project.id]?.repositories||[])[0];
+      setShared('agent-workbench.workspace-selections',{...selections,[project.id]:primary.id});
+      setShared('agent-workbench.workspace-launch-roots',{...(get('workspace-launch-roots')||{}),[project.id]:{cwd:project.root,on:project.on||null}});
+    }
+  }
+}
+
+export function removeWorkspaceCheckouts(project,results){
+  const removed=results.filter(r=>r.ok);if(!removed.length)return;
+  const matches=m=>removed.some(r=>r.repository===m.repository&&r.cwd===m.cwd);
+  const before=workspaceSelection(project,get('repositories'),get('feature-workspaces'),get('workspace-selections'),{});
+  const inventory=get('repositories')||{},scan=inventory[project.id];
+  if(scan)setShared('agent-workbench.repositories',{...inventory,[project.id]:{...scan,repositories:scan.repositories.map(repo=>({...repo,
+    worktrees:repo.worktrees.filter(w=>!matches({repository:repo.id,cwd:w.path}))}))}});
+  const registered=get('feature-workspaces')||{};
+  setShared('agent-workbench.feature-workspaces',{...registered,[project.id]:(registered[project.id]||[])
+    .map(w=>({...w,members:w.members.filter(m=>!matches(m))})).filter(w=>w.members.length)});
+  if(before?.members.some(matches)){
+    const primary=checkoutWorkspaces(project,get('repositories')?.[project.id]?.repositories||[])[0];
+    setShared('agent-workbench.workspace-selections',{...(get('workspace-selections')||{}),[project.id]:primary.id});
+    setShared('agent-workbench.workspace-launch-roots',{...(get('workspace-launch-roots')||{}),[project.id]:{cwd:project.root,on:project.on||null}});
+  }
+}

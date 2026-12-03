@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "title": "Workbench Agents",
+  "palette": [
+    {"title":"Toggle Agents panel","command":"workbench-agents.toggle","words":"agents status running completed all projects"}
+  ]
+}

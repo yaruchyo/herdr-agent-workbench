@@ -1,0 +1,26 @@
+Icons from JetBrains IntelliJ Community, Copyright JetBrains s.r.o. and contributors. Apache-2.0.
+Source revision: 30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00
+project.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/toolwindows/project@20x20_dark.svg
+commit.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/toolwindows/commit@20x20_dark.svg
+vcs.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/toolwindows/vcs@20x20_dark.svg
+terminal.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/plugins/terminal/resources/icons/expui/toolwindow/terminal@20x20_dark.svg
+add.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/add_dark.svg
+closeSmall.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/closeSmall_dark.svg
+refresh.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/refresh_dark.svg
+settings.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/settings_dark.svg
+chevronRight.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/chevronRight_dark.svg
+chevronDown.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/chevronDown_dark.svg
+expandAll.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/expandAll_dark.svg
+collapseAll.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/collapseAll_dark.svg
+up.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/up_dark.svg
+down.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/down_dark.svg
+left.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/left_dark.svg
+right.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/right_dark.svg
+search.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/search_dark.svg
+hide.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/hide_dark.svg
+moreVertical.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/moreVertical_dark.svg
+folder.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/nodes/folder_dark.svg
+file.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/fileTypes/text_dark.svg
+branch.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/general/vcs_dark.svg
+fetch.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/vcs/fetch_dark.svg
+diff.svg: https://raw.githubusercontent.com/JetBrains/intellij-community/30425730d6b97c91ef9c4e1dbbbbf13b7de7ec00/platform/icons/src/expui/vcs/diff_dark.svg

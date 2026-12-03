@@ -1,0 +1,145 @@
+// Native macOS file/clipboard bridge. Build instructions: FILE-ACTIONS.md.
+import AppKit
+import Darwin
+import Foundation
+
+struct ActionError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+    init(_ message: String) { self.message = message }
+}
+
+let fm = FileManager.default
+func url(_ path: String) throws -> URL {
+    guard path.hasPrefix("/"), !path.contains("\0") else { throw ActionError("Expected an absolute file path.") }
+    return URL(fileURLWithPath: path).standardizedFileURL
+}
+func identity(_ path: String) throws -> String {
+    var info = stat()
+    guard lstat(path, &info) == 0 else { throw ActionError(String(cString: strerror(errno))) }
+    return "\(info.st_dev):\(info.st_ino):\(info.st_mode & S_IFMT)"
+}
+func exists(_ path: String) -> Bool { (try? identity(path)) != nil }
+func verify(_ path: String, _ expected: String?) throws {
+    let actual = try identity(path)
+    if let expected, expected != actual { throw ActionError("This item changed since the menu opened. Open its menu again.") }
+}
+func clipboard(_ board: NSPasteboard) -> [String] {
+    let objects = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) ?? []
+    return objects.compactMap { ($0 as? URL)?.path }
+}
+func renameExclusive(_ source: URL, _ destination: URL) throws {
+    guard renamex_np(source.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+        throw ActionError(errno == EEXIST ? "An item with that name already exists." : String(cString: strerror(errno)))
+    }
+}
+func copyName(_ source: URL, _ number: Int) -> String {
+    let attributes = try? fm.attributesOfItem(atPath: source.path)
+    let folder = attributes?[.type] as? FileAttributeType == .typeDirectory
+    let ext = folder ? "" : source.pathExtension
+    let stem = ext.isEmpty ? source.lastPathComponent : source.deletingPathExtension().lastPathComponent
+    return stem + (number == 1 ? " copy" : " copy \(number)") + (ext.isEmpty ? "" : "." + ext)
+}
+func copyItem(_ source: URL, into directory: URL, duplicate: Bool) throws -> URL {
+    try verify(source.path, nil)
+    var isDir: ObjCBool = false
+    guard fm.fileExists(atPath: directory.path, isDirectory: &isDir), isDir.boolValue else {
+        throw ActionError("The destination folder is no longer available.")
+    }
+    let attributes = try fm.attributesOfItem(atPath: source.path)
+    if attributes[.type] as? FileAttributeType == .typeDirectory {
+        let realSource = source.resolvingSymlinksInPath().path
+        let realDestination = directory.resolvingSymlinksInPath().path
+        guard realDestination != realSource, !realDestination.hasPrefix(realSource + "/") else {
+            throw ActionError("A folder cannot be copied inside itself.")
+        }
+    }
+    // Stage a complete copy before publishing it. FileManager preserves symlinks,
+    // permissions and macOS metadata; RENAME_EXCL never overwrites a racing file.
+    let staging = directory.appendingPathComponent(".herdr-copy-" + UUID().uuidString)
+    defer { if exists(staging.path) { try? fm.removeItem(at: staging) } }
+    try fm.copyItem(at: source, to: staging)
+    var number = duplicate ? 1 : 0
+    for _ in 0..<10000 {
+        let name = number == 0 ? source.lastPathComponent : copyName(source, number)
+        let destination = directory.appendingPathComponent(name)
+        if renamex_np(staging.path, destination.path, UInt32(RENAME_EXCL)) == 0 { return destination }
+        guard errno == EEXIST else { throw ActionError(String(cString: strerror(errno))) }
+        number += 1
+    }
+    throw ActionError("Could not find an available copy name.")
+}
+
+func perform(_ request: [String: Any]) throws -> [String: Any] {
+    let action = request["action"] as? String ?? ""
+    // A named board lets integration tests exercise clipboard round trips without
+    // replacing the person's general clipboard. The mod always uses general.
+    let board = (request["pasteboard"] as? String).map { NSPasteboard(name: .init($0)) } ?? .general
+    if action == "clipboard" { return ["paths": clipboard(board), "change": board.changeCount] }
+    let path = try url(request["path"] as? String ?? "")
+    try verify(path.path, request["token"] as? String)
+    switch action {
+    case "info":
+        var isDir: ObjCBool = false
+        _ = fm.fileExists(atPath: path.path, isDirectory: &isDir)
+        return ["path": path.path, "token": try identity(path.path), "directory": isDir.boolValue,
+                "paths": clipboard(board), "change": board.changeCount]
+    case "rename":
+        let name = request["name"] as? String ?? ""
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains(":"), !name.contains("\0") else {
+            throw ActionError("Enter a filename without / or :.")
+        }
+        let destination = path.deletingLastPathComponent().appendingPathComponent(name)
+        if destination.path == path.path { return ["path": path.path] }
+        if exists(destination.path), try identity(destination.path) == identity(path.path),
+           !(try fm.contentsOfDirectory(atPath: path.deletingLastPathComponent().path)).contains(name) {
+            // Case-only rename on a case-insensitive volume. Reserve both moves,
+            // including rollback, rather than replacing any existing destination.
+            let temporary = path.deletingLastPathComponent().appendingPathComponent(".herdr-rename-" + UUID().uuidString)
+            try renameExclusive(path, temporary)
+            do { try renameExclusive(temporary, destination) }
+            catch {
+                do { try renameExclusive(temporary, path) }
+                catch { throw ActionError("Rename interrupted. The original item is at \(temporary.path).") }
+                throw error
+            }
+        } else { try renameExclusive(path, destination) }
+        return ["path": destination.path]
+    case "duplicate":
+        return ["path": try copyItem(path, into: path.deletingLastPathComponent(), duplicate: true).path]
+    case "delete":
+        var result: NSURL?
+        try fm.trashItem(at: path, resultingItemURL: &result)
+        return ["path": path.path, "trash": result?.path ?? ""]
+    case "copy":
+        board.clearContents()
+        guard board.writeObjects([path as NSURL]) else { throw ActionError("Could not copy the file to the clipboard.") }
+        return ["paths": [path.path], "change": board.changeCount]
+    case "paste":
+        guard request["change"] as? Int == board.changeCount else { throw ActionError("The clipboard changed. Open the menu again.") }
+        let paths = clipboard(board)
+        guard !paths.isEmpty else { throw ActionError("The clipboard contains no files.") }
+        var completed: [String] = [], errors: [String] = []
+        for source in paths {
+            do { completed.append(try copyItem(url(source), into: path, duplicate: false).path) }
+            catch { errors.append("\(URL(fileURLWithPath: source).lastPathComponent): \(error.localizedDescription)") }
+        }
+        return ["paths": completed, "errors": errors]
+    default: throw ActionError("Unknown file action.")
+    }
+}
+
+do {
+    guard CommandLine.arguments.count == 2,
+          let data = CommandLine.arguments[1].data(using: .utf8),
+          let request = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        throw ActionError("Expected one JSON request argument.")
+    }
+    let result = try perform(request)
+    let output = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+    print(String(decoding: output, as: UTF8.self))
+} catch {
+    let data = try! JSONSerialization.data(withJSONObject: ["error": error.localizedDescription])
+    print(String(decoding: data, as: UTF8.self))
+    exit(1)
+}

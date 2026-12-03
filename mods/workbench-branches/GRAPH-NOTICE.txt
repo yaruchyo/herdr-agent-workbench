@@ -1,0 +1,14 @@
+Herdr standalone graph-layout implementation and compatibility specification.
+
+Compatibility rules informed by IntelliJ IDEA's graph implementation:
+Copyright 2000-2025 JetBrains s.r.o. and contributors, Apache License 2.0.
+Reference build: vcs-log-graph / vcs-log-graph-impl 263.7307.353.
+Relevant source: GraphLayoutBuilder, GraphElementComparatorByLayoutIndex,
+PrintElementGeneratorImpl, PrintElementPresentationManagerImpl.
+
+The Python data structures, interval routing and JSON adapter are maintained
+locally. This implementation does not use JetBrains binaries or a Java runtime.
+See GRAPH-LICENSE.txt for the Apache License 2.0 text.
+
+Additional algorithm background:
+https://pvigier.github.io/2019/05/06/commit-graph-drawing-algorithms.html

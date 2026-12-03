@@ -1,0 +1,107 @@
+# Agent Workbench for Herdr
+
+A PyCharm-inspired Herdr workspace with project tabs, an editable file browser,
+Git changes and history, worktrees, terminals, and a project-grouped Agents panel.
+
+![Agent Workbench layout](layouts/agent-workbench.svg)
+
+## Install
+
+Tested with **Herdr 0.1.18 on macOS Apple Silicon**.
+
+You need:
+
+- [Herdr](https://herdr.dev/download/), opened at least once, with `herdr-app`
+  and `hc` available in your terminal.
+- Python 3.9+ and Git.
+- Xcode Command Line Tools for the Swift file helper: `xcode-select --install`.
+
+Download or clone this folder, open a terminal in it, and run:
+
+```sh
+./install.sh
+herdr-app do layout.switch --name agent-workbench
+```
+
+The installer builds the helper, copies the workbench into Herdr's app home,
+merges its shortcuts, and checks all seven mods. Run it again after changing or
+updating the source. Existing conflicting shortcuts keep their current actions;
+the installer prints which ones it kept.
+
+The default destination is `~/.config/herdr-app`. `XDG_CONFIG_HOME` and
+`HERDR_APP_HOME` are also supported. Installation updates the files named in this
+package. Personal settings, open-project data, and editor recovery data stay in
+Herdr's app home.
+
+## Use it
+
+- Open a project with the **+** in the top bar. Closing its project tab hides
+  the project while its terminals keep running.
+- Use **Project** or **Commit** on the upper left rail.
+- Use **Git**, **Worktrees**, or **Terminal** on the lower left rail.
+- Toggle the Agents panel with the chat-bubbles icon on the right.
+- Drag the divider to resize the editor and terminal regions.
+
+The Project editor saves local edits automatically. Markdown files support source,
+preview, and split view. Remote files are read-only. In Commit, clicking a file
+opens its diff; checkboxes stage changes. Commit uses the staged index.
+
+| Shortcut | Action |
+| --- | --- |
+| Cmd-T | New terminal in the selected checkout |
+| Ctrl-Tab / Ctrl-Shift-Tab | Next / previous terminal; file tab when the editor has focus |
+| Cmd-1…9 | Select project terminal |
+| Ctrl-1…5 | Select project |
+| Cmd-Option-] / [ | Next / previous project |
+| Cmd-Shift-G | Open Commit |
+| Option-F12 | Show Terminal |
+| Cmd-Shift-V in the editor | Cycle Markdown display mode |
+
+See [keys.json](keys.json) for the complete shortcut snippet. Herdr's theme picker
+can override the bundled dark theme.
+
+## Change the UI and contribute
+
+**Edit this folder, then run `./install.sh`.** Herdr loads the installed copy.
+Keep source changes here so they can be shared in a pull request.
+
+| Change | Source |
+| --- | --- |
+| Colors | `themes/workbench-jetbrains-dark.json`; rules in `COLORS.md` |
+| Spacing, corners, tab dimensions | `ui/geometry.json` |
+| Shared panels, tabs, selected-control styling | `ui/panel.js`, `ui/tabs.js`, `ui/selection.js` |
+| Window structure | `layouts/agent-workbench.json` |
+| Panel behavior | The corresponding `mods/workbench-*/` folder |
+
+`install.sh` runs `scripts/sync-workbench-ui.py` first. Files marked `GENERATED`
+come from shared sources; edit those sources instead. Herdr requires each mod's
+imports to stay within its own folder, so generated copies are included here.
+
+To check generated files without installing:
+
+```sh
+python3 -B scripts/sync-workbench-ui.py --check
+```
+
+Before submitting a change, install it, exercise the affected panel, and check
+`herdr-app status` for errors. Include the Herdr version and a screenshot for a
+visual change. Update [RECIPE.md](RECIPE.md) when behavior changes.
+
+Older component notes mention dated `data/` fixtures from the original development
+machine. Those are historical verification records, not dependencies of this folder.
+
+## What the workbench runs
+
+Mods use Herdr's native UI APIs, Git, Python helpers, and a locally compiled Swift
+helper for Finder-style file operations. Git fetch/push use your configured remotes
+and credentials. Review submission can send text to an agent through `hc`.
+The editor reads and saves local project files; its Markdown viewer can load web
+images and open links. Worktree and branch actions operate on the selected project.
+
+Herdr supplies the status bar, terminal context menu, pane icons, and program
+icons. Your installed `AGENTS.md` and API declarations describe the supported APIs.
+
+## Sources
+
+See [NOTICE.md](NOTICE.md) for component origins and retained license notices.
+Public licensing for the combined package is still to be decided.

@@ -1,0 +1,119 @@
+import {exec,setShared,shared} from 'herdr';
+import {activeWorkspace,activeWorkspaceKey} from './workspaces.js';
+import {scanMember,verifyMember,commitWorkspace,changeKey,READ} from './workspace-changes.js';
+import {StagingQueue} from './staging.js';
+
+export class WorkspaceChanges {
+  constructor(host){this.host=host;this.snapshots=new Map();this.queues=new Map();this.context=null;}
+  current(){return this.context===activeWorkspaceKey();}
+  file(key){return this.host.byPath.get(key)||this.retained?.get(key);}
+  selectTarget(){
+    const host=this.host,file=this.file(host.selected),member=file?.member||activeWorkspace()?.members[0];
+    host.root=member?.cwd||null;host.on=member?.on||null;
+    const snapshot=member&&this.snapshots.get(member.cwd);
+    host.branch=snapshot?.branch||member?.branch||'';host.hasHead=Boolean(snapshot?.head);host.head=snapshot?.head||'';
+  }
+  follow(cx){
+    if(this.current())return;
+    const h=this.host;
+    if(h.busy)return;
+    this.context=activeWorkspaceKey();this.snapshots.clear();this.retained=null;
+    h.forget();h.root=null;h.message='';h.textarea.set_value('');h.setFiles([],new Map());
+    h.error=null;h.note=null;h.done=null;h.detailError=null;h.detailLoading=false;
+    h.pendingWatch?.cancel();h.watched=null;
+    this.refresh(cx);
+  }
+  refresh(cx){
+    const h=this.host;
+    if(h.loading||h.busy||shared('agent-workbench.git-busy')){h.again=true;return;}
+    const workspace=activeWorkspace(),key=activeWorkspaceKey();
+    if(this.context!==key){this.follow(cx);return;}
+    h.loading=true;h.again=false;h.loadedAt=Date.now();h.stale=false;
+    cx.spawn(async cx=>{
+      try{
+        const snapshots=[],errors=[];let index=0;
+        await Promise.all(Array.from({length:Math.min(3,workspace?.members.length||0)},async()=>{
+          while(index<(workspace?.members.length||0)){const member=workspace.members[index++];
+            try{snapshots.push(await scanMember(exec,member));}catch(error){errors.push(`${member.name}: ${error.message||error}`);}}
+        }));
+        if(key!==activeWorkspaceKey())return;
+        this.snapshots=new Map(snapshots.map(s=>[s.member.cwd,s]));
+        this.retained=new Map(h.files.map(f=>[f.path,f]));
+        const files=snapshots.flatMap(s=>s.files).sort((a,b)=>a.member.name.localeCompare(b.member.name)||a.rawPath.localeCompare(b.rawPath));
+        h.setFiles(files,new Map());this.selectTarget();
+        h.progress=null;
+        h.error=errors.length?errors.join('\n'):null;
+        if(workspace?.ambiguous.length)h.note='Ambiguous checkouts excluded: '+workspace.ambiguous.map(r=>r.name).join(', ');
+        h.limited=false;
+        setShared('agent-workbench.git-context',{workspace:workspace?.name,checkouts:workspace?.members.map(m=>m.cwd)||[],files:files.length,errors});
+        if(h.selected)await h.loadDetail(h.selected,cx);
+      }catch(error){if(key===activeWorkspaceKey())h.error=String(error.message||error);}
+      finally{h.loading=false;if(this.queues.size)this.drain(cx);else if(h.again||key!==activeWorkspaceKey()){h.again=false;this.refresh(cx);}cx.notify();}
+    });
+  }
+  stage(keys,add,cx){
+    const h=this.host;
+    if(!this.current()||(!this.queues.size&&(h.busy||shared('agent-workbench.git-busy'))))return;
+    for(const key of keys){const file=this.file(key);if(!file||!this.snapshots.has(file.member.cwd))continue;
+      let queue=this.queues.get(file.member.cwd);
+      if(!queue){queue=new StagingQueue(file.member.cwd,file.member.on,h.files.filter(f=>f.member.cwd===file.member.cwd).map(f=>({...f,path:f.rawPath})));this.queues.set(file.member.cwd,queue);}
+      queue.request([file.rawPath],add);
+    }
+    if(!this.queues.size)return;
+    this.paint();h.busy=true;h.stagingQueue={workspace:true};h.note=null;h.done=null;this.drain(cx);cx.notify();
+  }
+  paint(){
+    const h=this.host;
+    for(const queue of this.queues.values()){
+      const own=h.files.filter(f=>f.member.cwd===queue.root),plain=own.map(f=>({...f,path:f.rawPath}));queue.paint(plain);
+      own.forEach((f,i)=>{f.staged=plain[i].staged;});
+    }
+    h.rebuildTree();
+  }
+  drain(cx){
+    const h=this.host;if(this.running||h.loading)return;
+    this.running=true;
+    cx.spawn(async cx=>{
+      try{
+        while(this.queues.size&&this.current()){
+          const [root,queue]=this.queues.entries().next().value,snapshot=this.snapshots.get(root);
+          if(!snapshot)throw Error('Checkout is no longer available');
+          await verifyMember(exec,snapshot);
+          const git=args=>exec('git',['--literal-pathspecs',...args],{cwd:root,on:queue.on,timeout:30000});
+          for(;;){
+            if(!this.current())throw Error('Workspace changed during staging');
+            const batch=queue.nextBatch();
+            if(batch.length){const command=batch[0].add?['add','-A']:snapshot.head?['restore','--staged']:['rm','--cached','-r','-q'];
+              const r=await git([...command,'--',...batch.map(i=>i.path)]);if(r.code)throw Error(r.stderr||r.stdout);queue.complete(batch);
+            }else{
+              const version=queue.version,current=await scanMember(exec,snapshot.member);
+              queue.verify(current.files.map(f=>({...f,path:f.rawPath})),version);this.snapshots.set(root,current);this.paint();cx.notify();
+              if(!queue.targets.size)break;
+            }
+          }
+          this.queues.delete(root);
+        }
+      }catch(error){h.note=`Staging failed: ${error.message||error}`;}
+      finally{this.queues.clear();this.running=false;h.stagingQueue=null;h.busy=false;this.refresh(cx);cx.notify();}
+    });
+  }
+  commit(cx,push){
+    const h=this.host,message=h.message.trim();
+    if(!message||h.busy||h.loading||!this.current()||shared('agent-workbench.git-busy'))return;
+    const selected=[...this.snapshots.values()].filter(s=>s.files.some(f=>f.staged!=='none'));
+    const workspace=activeWorkspace();
+    if(!selected.length)return;
+    h.busy=true;h.note=null;h.done=null;
+    cx.spawn(async cx=>{
+      try{
+        const results=await commitWorkspace(exec,selected,message,push);
+        h.done=results.filter(r=>r.ok).map(r=>`${r.name}: committed${r.pushError?' (push failed)':''}`).join(' · ');
+        const failed=results.filter(r=>!r.ok||r.pushError);
+        h.note=failed.map(r=>`${r.name}: ${r.pushError||r.message}`).join('\n')||null;
+        setShared('agent-workbench.workspace-commit',{workspace:workspace?.id,results});
+        if(!failed.length){h.message='';h.textarea.set_value('');}
+      }catch(error){h.note=String(error.message||error);}
+      finally{h.busy=false;this.refresh(cx);cx.notify();}
+    });cx.notify();
+  }
+}
