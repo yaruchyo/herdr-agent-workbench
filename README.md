@@ -90,6 +90,10 @@ visual change. Update [RECIPE.md](RECIPE.md) when behavior changes.
 Older component notes mention dated `data/` fixtures from the original development
 machine. Those are historical verification records, not dependencies of this folder.
 
+Portable behavior checks use Node.js 22.18+ and Python's built-in test runners:
+`node --test tests/*.test.mjs` and `python3 -B -m unittest discover -s tests`.
+Git tests use disposable repositories and an isolated home; they do not use your remotes.
+
 ## What the workbench runs
 
 Mods use Herdr's native UI APIs, Git, Python helpers, and a locally compiled Swift

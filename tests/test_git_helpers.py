@@ -1,0 +1,95 @@
+"""Exercise the real helper protocol using only disposable repositories and HOME."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class GitHelpers(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='workbench-test-')
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name).resolve()
+        self.home = self.folder / 'home'
+        self.home.mkdir()
+        self.env = {**os.environ, 'HOME': str(self.home), 'GIT_CONFIG_NOSYSTEM': '1',
+                    'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_TERMINAL_PROMPT': '0'}
+        self.repo = self.folder / 'project'
+        self.repo.mkdir()
+        self.git('init', '-b', 'main')
+        self.git('config', 'user.name', 'Workbench Test')
+        self.git('config', 'user.email', 'test@example.invalid')
+        self.git('config', 'commit.gpgsign', 'false')
+        (self.repo / 'file.txt').write_text('base\n')
+        self.git('add', '.')
+        self.git('commit', '-m', 'baseline')
+        self.identity = {'id': str(self.repo / '.git'), 'root': str(self.repo), 'name': 'project'}
+
+    def git(self, *args, cwd=None):
+        return subprocess.check_output(['git', *args], cwd=cwd or self.repo,
+                                       env=self.env, stderr=subprocess.PIPE, text=True).strip()
+
+    def helper(self, mod, name, request):
+        result = subprocess.run(['python3', '-B', str(ROOT / 'mods' / mod / name), json.dumps(request)],
+                                cwd=self.repo, env=self.env, text=True, capture_output=True, check=True)
+        return json.loads(result.stdout)
+
+    def branch(self, action, name, **options):
+        return self.helper('workbench-branches', 'create_workspace.py',
+                           {'action': action, 'name': name, 'repositories': [self.identity], **options})
+
+    def test_scan_and_create_keep_existing_working_files(self):
+        (self.repo / 'file.txt').write_text('unfinished\n')
+        scan = self.helper('workbench-branches', 'git_data.py', {'action': 'scan', 'repository': self.identity})
+        self.assertTrue(scan['ok'])
+        self.assertEqual(scan['result']['worktrees'][0]['dirty'], 1)
+        created = self.branch('create', 'feature/new', root=str(self.repo))
+        self.assertTrue(created['ok'])
+        self.assertFalse(created['workspace']['errors'])
+        checkout = Path(created['workspace']['members'][0]['cwd'])
+        self.assertEqual((checkout / 'file.txt').read_text(), 'base\n')
+        self.assertEqual((self.repo / 'file.txt').read_text(), 'unfinished\n')
+        self.assertEqual(self.git('branch', '--show-current'), 'main')
+
+    def test_rename_preserves_exact_checkout_and_dirty_contents(self):
+        tree = self.folder / 'linked'
+        self.git('worktree', 'add', '-b', 'feature', str(tree))
+        (tree / 'file.txt').write_text('staged\n'); self.git('add', '.', cwd=tree)
+        (tree / 'file.txt').write_text('working\n')
+        result = self.branch('rename', 'feature', newName='renamed')
+        self.assertTrue(result['results'][0]['ok'])
+        self.assertEqual(self.git('show', ':file.txt', cwd=tree), 'staged')
+        self.assertEqual((tree / 'file.txt').read_text(), 'working\n')
+        self.assertEqual(self.git('branch', '--show-current', cwd=tree), 'renamed')
+
+    def test_delete_refuses_checked_out_unmerged_and_stale_branches(self):
+        self.assertIn('checked out', self.branch('delete', 'main')['error'])
+        self.git('switch', '-c', 'unmerged')
+        (self.repo / 'unique').write_text('unique')
+        self.git('add', '.'); self.git('commit', '-m', 'unique'); self.git('switch', 'main')
+        self.assertIn('not fully merged', self.branch('delete', 'unmerged')['error'])
+        result = self.helper('workbench-branches', 'create_workspace.py', {'action': 'delete', 'name': 'unmerged',
+                             'repositories': [{**self.identity, 'expected': '0' * 40}]})
+        self.assertIn('changed', result['error'])
+        self.assertTrue(self.git('rev-parse', 'unmerged'))
+
+    def test_worktree_removal_refuses_primary_and_changed_confirmation(self):
+        member = {'repository': self.identity['id'], 'root': str(self.repo), 'cwd': str(self.repo), 'name': 'project'}
+        result = self.helper('workbench-worktrees', 'delete_worktree.py', {'action': 'plan', 'members': [member]})
+        self.assertIn('primary', result['error'])
+        tree = self.folder / 'linked'; self.git('worktree', 'add', '-b', 'feature', str(tree))
+        member['cwd'] = str(tree)
+        plan = self.helper('workbench-worktrees', 'delete_worktree.py', {'action': 'plan', 'members': [member]})
+        self.assertTrue(plan['ok'], plan)
+        (tree / 'file.txt').write_text('new edit\n')
+        result = self.helper('workbench-worktrees', 'delete_worktree.py', {'action': 'remove', 'members': plan['members']})
+        self.assertIn('changed', result['error'])
+        self.assertEqual((tree / 'file.txt').read_text(), 'new edit\n')
+
+
+if __name__ == '__main__':
+    unittest.main()
