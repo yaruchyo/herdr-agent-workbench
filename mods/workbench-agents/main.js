@@ -8,7 +8,10 @@ import { agentRows, projectGroups, STATES, findNode } from "./model.js";
 import { createServices } from "./services.js";
 
 const KEY = "agent-workbench.";
-const PANELS = {agents: "agents-panel", services: "services-panel"};
+// One right-side container owns width and visibility; its stack children only
+// supply content, like the review and dock stacks.
+const PANEL = "agents-panel";
+const VIEWS = {agents: "agents-view", services: "services-view"};
 const SCAN_MS = 4000;
 const agentIcon = (size=20) => svg("mods/workbench-agents/agent.svg").size(size);
 const servicesIcon = (size=20) => svg("mods/workbench-agents/services.svg").size(size);
@@ -72,11 +75,14 @@ export default class WorkbenchAgents extends View {
     });
   }
 
-  isOpen(panel = "agents") { const node = findNode(layout(), PANELS[panel]); return Boolean(node && !node.hidden); }
-  // The right side shows one panel at a time.
-  show(panel, open) {
-    if (open) for (const other of Object.keys(PANELS)) if (other !== panel && this.isOpen(other)) run("layout.hide", {id:PANELS[other]});
-    run(open ? "layout.show" : "layout.hide", {id:PANELS[panel]});
+  isOpen(view = "agents") {
+    const node = findNode(layout(), PANEL);
+    return Boolean(node && !node.hidden && (node.active || VIEWS.agents) === VIEWS[view]);
+  }
+  show(view, open) {
+    if (!open) { if (this.isOpen(view)) run("layout.hide", {id:PANEL}); return; }
+    run("layout.select", {stack:PANEL, child:VIEWS[view]});
+    run("layout.show", {id:PANEL});
   }
   toggle(panel) { this.show(panel, !this.isOpen(panel)); }
 
