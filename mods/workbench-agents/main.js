@@ -155,12 +155,10 @@ export default class WorkbenchAgents extends View {
 
   row(a) {
     const t = theme(), on = focused()?.terminal === a.address;
-    const details = `${a.project}${a.machine ? ` · ${a.machine}` : ""}`;
     const status = STATES.find(s => s.id === a.status).label;
     const picture = a.program?.icon ? (a.program.tint ? svg(a.program.icon).size(14).text_color(t.muted) : image(a.program.icon).w(14).h(14)) : agentIcon(14).text_color(t.muted);
     return h_flex().id(`agent-${a.address}`).h(30).flex_none().px(8).gap(8).items_center().rounded(RADIUS.control)
       .bg(on?t.selected:t.background).hover(e => e.bg(on?t.selected:t.hover)).cursor_pointer()
-      .tooltip(`${a.title}\n${details}\n${a.cwd || ""}\n${a.program?.name || "Agent"} · ${a.address} · ${status}${a.parent ? `\nSub-agent of ${a.parent}` : ""}\nClick to ${a.pane ? "open terminal" : "peek at terminal"} · Right-click to delete`)
       .on_click(() => this.open(a))
       .child(div().flex_none().child(picture))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(a.title))
