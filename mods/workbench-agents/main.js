@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { RADIUS, WORKSPACE } from "./geometry.js";
 import { frostedSelection } from "./selection.js";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, Popup } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, layout, theme, shared, setShared,
   run, props, nextCommand, checking, exec, window } from "herdr";
 import { agentRows, projectGroups, withProjects, closeAction, STATES, findNode } from "./model.js";
@@ -20,6 +20,7 @@ export default class WorkbenchAgents extends View {
   init(input, cx) {
     this.role = (input || props() || {}).role || "panel";
     if (this.role === "services") this.services = createServices({exec});
+    if (this.role === "panel") { this.menu = null; this.menuFocus = cx.focus_handle(); }
     if (checking()) return;
     if (this.role === "services") {
       this.scan(cx);
@@ -46,7 +47,7 @@ export default class WorkbenchAgents extends View {
     }
     else if (/^close-\d+$/.test(command)) {
       const row = this.rows()[Number(command.slice(6))-1];
-      if (row) this.close(row);
+      if (row) this.closeTerminal(row);
     }
     else if (/^new-terminal-\d+$/.test(command)) {
       const project = (shared(KEY + "projects") || [])[Number(command.slice(13))-1];
@@ -111,7 +112,8 @@ export default class WorkbenchAgents extends View {
     run("workbench-nav.new-in-project");
   }
 
-  close(row) {
+  // Not named close(): Herdr calls a view's close() when its block goes away.
+  closeTerminal(row) {
     // Re-read so a stale row never closes a terminal that has since moved.
     const current = this.rows().find(a => a.address === row.address);
     if (!current) return;
@@ -158,13 +160,29 @@ export default class WorkbenchAgents extends View {
     const picture = a.program?.icon ? (a.program.tint ? svg(a.program.icon).size(14).text_color(t.muted) : image(a.program.icon).w(14).h(14)) : agentIcon(14).text_color(t.muted);
     return h_flex().id(`agent-${a.address}`).h(30).flex_none().px(8).gap(8).items_center().rounded(RADIUS.control)
       .bg(on?t.selected:t.background).hover(e => e.bg(on?t.selected:t.hover)).cursor_pointer()
-      .tooltip(`${a.title}\n${details}\n${a.cwd || ""}\n${a.program?.name || "Agent"} · ${a.address} · ${status}${a.parent ? `\nSub-agent of ${a.parent}` : ""}\nClick to ${a.pane ? "open terminal" : "peek at terminal"}`)
+      .tooltip(`${a.title}\n${details}\n${a.cwd || ""}\n${a.program?.name || "Agent"} · ${a.address} · ${status}${a.parent ? `\nSub-agent of ${a.parent}` : ""}\nClick to ${a.pane ? "open terminal" : "peek at terminal"} · Right-click to delete`)
       .on_click(() => this.open(a))
       .child(div().flex_none().child(picture))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(a.title))
       .child(h_flex().id(`status-${a.address}`).w(14).h(18).flex_none().items_center().justify_center()
-        .tooltip(status).child(this.statusIcon(a.status,t)))
-      .child(this.iconButton(`close-${a.address}`, "×", "Close this terminal", () => this.close(a)));
+        .tooltip(status).child(this.statusIcon(a.status,t)));
+  }
+
+  // Right-click (two-finger click) on a row: the same popup pattern as Worktrees.
+  withMenu(a, element) {
+    const t = theme();
+    const showMenu = (_e, cx) => { cx.stop_propagation(); this.menu = a.address; this.menuFocus.focus(); cx.notify(); };
+    const dismiss = cx => { if (this.menu) { this.menu = null; cx.notify(); } };
+    const item = div().id(`delete-${a.address}`).h(28).px(9).flex().items_center().rounded(RADIUS.control)
+      .text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover))
+      .on_click((_e, cx) => { cx.stop_propagation(); this.menu = null; this.closeTerminal(a); cx.notify(); }).child("Delete");
+    const panel = v_flex().w(160).p(6).rounded(RADIUS.panel).bg(t.popover).border_1().border_color(t.border).shadow_lg()
+      .text_size(12).track_focus(this.menuFocus)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_mouse_down_out((_e, cx) => dismiss(cx))
+      .on_key_down((e, cx) => { if (e.key === "escape") { cx.stop_propagation(); dismiss(cx); } })
+      .child(item);
+    return Popup.new(`agent-menu-${a.address}`, element.on_mouse_down("right", showMenu))
+      .w_full().flex_none().anchor("top_left").when(this.menu === a.address, e => e.content(panel));
   }
 
   serviceRow(s) {
@@ -200,6 +218,8 @@ export default class WorkbenchAgents extends View {
         .when(Boolean(footer), e => e.child(div().px(14).py(6).text_size(11).text_color(t.ansi1).truncate().tooltip(footer).child(footer))));
   }
 
+  close() { this.menuFocus?.release?.(); }
+
   render() {
     if (this.role === "services") {
       return this.listPanel("global-services", "services-list", "service-project", "No services running in open projects",
@@ -213,7 +233,9 @@ export default class WorkbenchAgents extends View {
     }
     if (this.role === "rail") return this.rail(rows);
     const groups = withProjects(projectGroups(rows), shared(KEY + "projects") || []);
-    return this.listPanel("global-agents", "agents-list", "agent-project", "No open projects", groups, a => this.row(a), null,
+    // A menu whose terminal has gone is dropped rather than retargeted.
+    if (this.menu && !rows.some(a => a.address === this.menu)) this.menu = null;
+    return this.listPanel("global-agents", "agents-list", "agent-project", "No open projects", groups, a => this.withMenu(a, this.row(a)), null,
       group => this.iconButton(`new-terminal-${group.id}`, "+", `New terminal in ${group.name}`, () => this.newTerminal(group.id)));
   }
 }
