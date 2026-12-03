@@ -40,6 +40,12 @@ Herdr's app home.
 - Use **Project** or **Commit** on the upper left rail.
 - Use **Git**, **Worktrees**, or **Terminal** on the lower left rail.
 - Toggle the Agents panel with the chat-bubbles icon on the right.
+- Toggle the Services panel with the icon below it. It lists local processes
+  listening on TCP ports whose working folder is inside an open project, its
+  worktrees or nested repositories, grouped by project. Click a row or port to
+  open `http://localhost:<port>` in Google Chrome (default browser fallback).
+  Start servers normally from their project folder; no special launcher is needed.
+  Ports 49152–65535 (system-assigned, used by agents and helpers) are hidden.
 - Drag the divider to resize the editor and terminal regions.
 
 The Project editor saves local edits automatically. Markdown files support source,
@@ -97,6 +103,11 @@ Git tests use disposable repositories and an isolated home; they do not use your
 With Herdr installed, `python3 -B tests/native_check.py` checks nine populated
 Commit states using memory-only targets. Its optional `--live <screenshot-folder>`
 opens a temporary fixture overlay, captures those states, and removes the fixture.
+
+Services follow one direction: `workbench-agents/main.js` handles the rail,
+commands and rendering; `services.js` is the factory the view uses;
+`services-discovery.js` reads `lsof` through an injected `exec` and opens URLs;
+`services-model.js` holds the pure parsing and project-matching rules.
 
 Commit's message sizing, change-edit operations and review delivery live in
 `commit-message.js`, `change-edits.js` and `review-comments.js`. They retain the

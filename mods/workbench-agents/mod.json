@@ -2,6 +2,7 @@
   "place": "none",
   "title": "Workbench Agents",
   "palette": [
-    {"title":"Toggle Agents panel","command":"workbench-agents.toggle","words":"agents status running completed all projects"}
+    {"title":"Toggle Agents panel","command":"workbench-agents.toggle","words":"agents status running completed all projects"},
+    {"title":"Toggle Services panel","command":"workbench-agents.services","words":"services servers ports localhost urls running"}
   ]
 }

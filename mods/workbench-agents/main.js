@@ -3,28 +3,52 @@ import { RADIUS, WORKSPACE } from "./geometry.js";
 import { frostedSelection } from "./selection.js";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, layout, theme, shared, setShared,
-  run, props, nextCommand, checking } from "herdr";
+  run, props, nextCommand, checking, exec, window } from "herdr";
 import { agentRows, projectGroups, STATES, findNode } from "./model.js";
+import { createServices } from "./services.js";
 
 const KEY = "agent-workbench.";
+const PANELS = {agents: "agents-panel", services: "services-panel"};
+const SCAN_MS = 4000;
 const agentIcon = (size=20) => svg("mods/workbench-agents/agent.svg").size(size);
+const servicesIcon = (size=20) => svg("mods/workbench-agents/services.svg").size(size);
 
 export default class WorkbenchAgents extends View {
   init(input, cx) {
     this.role = (input || props() || {}).role || "panel";
-    if (checking() || this.role !== "rail") return;
+    if (this.role === "services") this.services = createServices({exec});
+    if (checking()) return;
+    if (this.role === "services") {
+      this.scan(cx);
+      cx.timer.every(SCAN_MS, cx => { if (this.isOpen("services") && window()?.active !== false) this.scan(cx); });
+    }
+    if (this.role !== "rail" && this.role !== "services") return;
     cx.spawn(async cx => {
       for (;;) {
         const command = (await nextCommand()).split(".").pop();
-        if (command === "toggle") this.toggle();
-        else if (command === "show" || command === "hide") this.show(command === "show");
-        else if (/^open-\d+$/.test(command)) {
-          const row = this.rows()[Number(command.slice(5))-1];
-          if (row) this.open(row);
-        }
+        if (this.role === "rail") this.railCommand(command);
+        else this.servicesCommand(command, cx);
         cx.notify();
       }
     });
+  }
+
+  railCommand(command) {
+    if (command === "toggle") this.toggle("agents");
+    else if (command === "services") this.toggle("services");
+    else if (command === "show" || command === "hide") this.show("agents", command === "show");
+    else if (/^open-\d+$/.test(command)) {
+      const row = this.rows()[Number(command.slice(5))-1];
+      if (row) this.open(row);
+    }
+  }
+
+  servicesCommand(command, cx) {
+    if (command === "refresh-services") this.scan(cx);
+    else if (/^open-service-\d+$/.test(command)) {
+      const row = this.serviceRows()[Number(command.slice(13))-1];
+      if (row) this.openService(row.urls[0], cx);
+    }
   }
 
   rows() {
@@ -33,9 +57,28 @@ export default class WorkbenchAgents extends View {
       closedProjects:shared(KEY + "closed-projects") || [],terminalOwners:shared(KEY + "terminal-owners") || {}});
   }
 
-  isOpen() { const node = findNode(layout(), "agents-panel"); return Boolean(node && !node.hidden); }
-  show(open) { run(open ? "layout.show" : "layout.hide", {id:"agents-panel"}); }
-  toggle() { this.show(!this.isOpen()); }
+  serviceRows() {
+    return this.services.rows({catalog:shared(KEY + "catalog") || shared(KEY + "projects") || [],
+      inventory:shared(KEY + "repositories") || {}, closedProjects:shared(KEY + "closed-projects") || []});
+  }
+
+  scan(cx) { cx.spawn(async cx => { await this.services.scan(); cx.notify(); }); }
+
+  openService(url, cx) {
+    cx.spawn(async cx => {
+      try { await this.services.open(url); this.openError = null; }
+      catch (error) { this.openError = String(error.message || error); }
+      cx.notify();
+    });
+  }
+
+  isOpen(panel = "agents") { const node = findNode(layout(), PANELS[panel]); return Boolean(node && !node.hidden); }
+  // The right side shows one panel at a time.
+  show(panel, open) {
+    if (open) for (const other of Object.keys(PANELS)) if (other !== panel && this.isOpen(other)) run("layout.hide", {id:PANELS[other]});
+    run(open ? "layout.show" : "layout.hide", {id:PANELS[panel]});
+  }
+  toggle(panel) { this.show(panel, !this.isOpen(panel)); }
 
   open(row) {
     // Re-read: a displayed row can outlive its process or move to another tab.
@@ -56,16 +99,21 @@ export default class WorkbenchAgents extends View {
     return div().size(7).mx(3).flex_none().rounded(RADIUS.circle).border(1.5).border_color(t[status] || t.dim);
   }
 
-  rail(rows, open) {
+  railButton(id, open, tooltip, action, icon) {
+    const t = theme();
+    return h_flex().id(id).w(38).h(36).flex_none().relative().items_center().justify_center().rounded(RADIUS.control)
+      .bg(open?t.selected:t.canvas).text_color(open?t.foreground:t.muted).cursor_pointer()
+      .when(open,e=>frostedSelection(e,t,36))
+      .hover(e => e.bg(open?t.selected:t.hover).text_color(t.foreground))
+      .tooltip(tooltip).on_click(action).child(icon);
+  }
+
+  rail(rows) {
     const t = theme();
     const summary = STATES.map(s => `${rows.filter(a => a.status === s.id).length} ${s.label.toLowerCase()}`).join(" · ");
-    return v_flex().id("agents-rail").size_full().pt(WORKSPACE.outerInset).pb(6).items_center().rounded(RADIUS.panel).bg(t.canvas)
-      .child(h_flex().id("toggle-agents").w(38).h(36).flex_none().relative().items_center().justify_center().rounded(RADIUS.control)
-        .bg(open?t.selected:t.canvas).text_color(open?t.foreground:t.muted).cursor_pointer()
-        .when(open,e=>frostedSelection(e,t,36))
-        .hover(e => e.bg(open?t.selected:t.hover).text_color(t.foreground))
-        .tooltip(`Agents · Open projects\n${summary}`)
-        .on_click(() => this.toggle()).child(agentIcon()));
+    return v_flex().id("agents-rail").size_full().pt(WORKSPACE.outerInset).pb(6).gap(6).items_center().rounded(RADIUS.panel).bg(t.canvas)
+      .child(this.railButton("toggle-agents", this.isOpen("agents"), `Agents · Open projects\n${summary}`, () => this.toggle("agents"), agentIcon()))
+      .child(this.railButton("toggle-services", this.isOpen("services"), "Services · Running in open projects", () => this.toggle("services"), servicesIcon()));
   }
 
   row(a) {
@@ -83,28 +131,50 @@ export default class WorkbenchAgents extends View {
         .tooltip(status).child(this.statusIcon(a.status,t)));
   }
 
-  panel(rows) {
+  serviceRow(s) {
     const t = theme();
-    return v_flex().id("global-agents").size_full().min_h(0).p(WORKSPACE.outerInset).bg(t.canvas)
+    const secondary = [s.program, s.branch].filter(Boolean).join(" · ");
+    return h_flex().id(`service-${s.key}`).h(30).flex_none().px(8).gap(8).items_center().rounded(RADIUS.control)
+      .bg(t.background).hover(e => e.bg(t.hover)).cursor_pointer()
+      .tooltip(`${s.label}\n${s.program} · PID ${s.pid}\n${s.cwd}\n${s.urls.join("\n")}\nClick to open in Chrome`)
+      .on_click((_e, cx) => this.openService(s.urls[0], cx))
+      .child(servicesIcon(14).flex_none().text_color(t.muted))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(s.label))
+      .when(Boolean(secondary), e => e.child(div().max_w(110).flex_none().truncate().text_size(11).text_color(t.dim).child(secondary)))
+      .children(s.ports.map((port, index) => div().id(`service-${s.key}-${port}`).flex_none().px(5).rounded(RADIUS.control)
+        .text_size(11).text_color(t.accent).hover(e => e.bg(t.selected)).tooltip(s.urls[index])
+        .on_click((_e, cx) => { cx.stop_propagation(); this.openService(s.urls[index], cx); }).child(`:${port}`)));
+  }
+
+  // Shared rounded list surface for both right-side panels.
+  listPanel(id, listId, groupPrefix, empty, groups, renderRow, footer = null) {
+    const t = theme();
+    return v_flex().id(id).size_full().min_h(0).p(WORKSPACE.outerInset).bg(t.canvas)
       .child(v_flex().flex_1().min_h(0).rounded(RADIUS.panel).overflow_hidden().bg(t.background)
-        .child(v_flex().id("agents-list").flex_1().min_h(0).px(6).pt(4).pb(8).overflow_y_scrollbar()
-          .when(!rows.length, e=>e.child(div().px(8).py(9).text_size(12).text_color(t.muted).child("No agents in open projects")))
-          .children(projectGroups(rows).flatMap((group,index) => [
-            h_flex().id(`agent-project-${group.id}`).h(26).flex_none().px(8).mt(index?8:0).gap(6).items_center()
+        .child(v_flex().id(listId).flex_1().min_h(0).px(6).pt(4).pb(8).overflow_y_scrollbar()
+          .when(!groups.length, e=>e.child(div().px(8).py(9).text_size(12).text_color(t.muted).child(empty)))
+          .children(groups.flatMap((group,index) => [
+            h_flex().id(`${groupPrefix}-${group.id}`).h(26).flex_none().px(8).mt(index?8:0).gap(6).items_center()
               .tooltip(`${group.name}${group.machine ? ` · ${group.machine}` : ""}`)
               .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.muted).child(group.name))
               .when(Boolean(group.machine), e=>e.child(div().max_w(90).truncate().text_size(10).text_color(t.dim).child(group.machine))),
-            ...group.members.map(a=>this.row(a)),
-          ]))));
+            ...group.members.map(renderRow),
+          ])))
+        .when(Boolean(footer), e => e.child(div().px(14).py(6).text_size(11).text_color(t.ansi1).truncate().tooltip(footer).child(footer))));
   }
 
   render() {
-    const rows = this.rows(), open = this.isOpen();
+    if (this.role === "services") {
+      return this.listPanel("global-services", "services-list", "service-project", "No services running in open projects",
+        projectGroups(this.serviceRows()), s => this.serviceRow(s), this.openError || this.services.error);
+    }
+    const rows = this.rows();
     if (this.role === "rail" && !checking()) {
       const node = findNode(layout(), "agents-panel");
-      const context = {open, size:node?.size, agents:rows.map(({address,title,status,project,projectId,pane,tab})=>({address,title,status,project,projectId,pane,tab}))};
+      const context = {open:this.isOpen("agents"), size:node?.size, agents:rows.map(({address,title,status,project,projectId,pane,tab})=>({address,title,status,project,projectId,pane,tab}))};
       if (JSON.stringify(shared(KEY+"agents-context")) !== JSON.stringify(context)) setShared(KEY+"agents-context", context);
     }
-    return this.role === "rail" ? this.rail(rows,open) : this.panel(rows);
+    return this.role === "rail" ? this.rail(rows) : this.listPanel("global-agents", "agents-list", "agent-project", "No agents in open projects",
+      projectGroups(rows), a => this.row(a));
   }
 }

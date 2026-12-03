@@ -58,7 +58,8 @@
         } ]}
       ]
     },
-    {"id":"agents-panel","type":"block","size":{"px":320},"min":260,"max":520,"hidden":true,"radius":10,"content":{"mod":"workbench-agents","props":{"role":"panel"}}}
+    {"id":"agents-panel","type":"block","size":{"px":320},"min":260,"max":520,"hidden":true,"radius":10,"content":{"mod":"workbench-agents","props":{"role":"panel"}}},
+    {"id":"services-panel","type":"block","size":{"px":320},"min":260,"max":520,"hidden":true,"radius":10,"content":{"mod":"workbench-agents","props":{"role":"services"}}}
     ]},
     {"id":"right-rail","type":"block","size":{"px":42},"content":{"mod":"workbench-agents","props":{"role":"rail"}}}
     ]},
