@@ -2,6 +2,7 @@ import {exec,setShared,shared} from 'herdr';
 import {activeWorkspace,activeWorkspaceKey} from './workspaces.js';
 import {scanMember,verifyMember,commitWorkspace,changeKey,READ} from './workspace-changes.js';
 import {StagingQueue} from './staging.js';
+import {mapConcurrent} from './tasks.js';
 
 export class WorkspaceChanges {
   constructor(host){this.host=host;this.snapshots=new Map();this.queues=new Map();this.context=null;}
@@ -31,11 +32,10 @@ export class WorkspaceChanges {
     h.loading=true;h.again=false;h.loadedAt=Date.now();h.stale=false;
     cx.spawn(async cx=>{
       try{
-        const snapshots=[],errors=[];let index=0;
-        await Promise.all(Array.from({length:Math.min(3,workspace?.members.length||0)},async()=>{
-          while(index<(workspace?.members.length||0)){const member=workspace.members[index++];
-            try{snapshots.push(await scanMember(exec,member));}catch(error){errors.push(`${member.name}: ${error.message||error}`);}}
-        }));
+        const snapshots=[],errors=[];
+        await mapConcurrent(workspace?.members||[],3,async member=>{
+          try{snapshots.push(await scanMember(exec,member));}catch(error){errors.push(`${member.name}: ${error.message||error}`);}
+        });
         if(key!==activeWorkspaceKey())return;
         this.snapshots=new Map(snapshots.map(s=>[s.member.cwd,s]));
         this.retained=new Map(h.files.map(f=>[f.path,f]));

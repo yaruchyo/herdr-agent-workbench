@@ -20,6 +20,8 @@ import {activeWorkspace,activeWorkspaceKey,workspaceProject} from './workspaces.
 import {WorkspaceChanges} from './workspace-controller.js';
 import {groupedChanges,normalizeGrouping} from './workspace-changes.js';
 import {SplitView} from './split-view.js';
+import {holdGitOperation,releaseGitOperation} from './git-operation.js';
+import {pythonResult} from './python-helper.js';
 
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie):
 // the folder watch would see it, and every refresh would start the next one.
@@ -125,8 +127,8 @@ export default class GitUi extends View {
   set busy(value) {
     this._busy = Boolean(value);
     if (this.pinned) {
-      if(this._busy){this.operationToken ||= `commit-${Date.now()}-${Math.random()}`;setShared("agent-workbench.git-operation",this.operationToken);setShared("agent-workbench.git-busy",true);}
-      else if(this.operationToken&&shared("agent-workbench.git-operation")===this.operationToken){setShared("agent-workbench.git-operation",null);setShared("agent-workbench.git-busy",false);this.operationToken=null;}
+      if(this._busy){this.operationToken=holdGitOperation('commit',this.operationToken);}
+      else if(releaseGitOperation(this.operationToken)){this.operationToken=null;}
     }
   }
 
@@ -749,9 +751,7 @@ export default class GitUi extends View {
     if(!this.editorSource)throw Error("Change editor helper is unavailable");
     const r=await exec("python3",["-c",this.editorSource,JSON.stringify(request)],{cwd:root,on,timeout:30000});
     if(r.code!==0)throw Error(r.stderr.trim()||"Python 3 is required for interactive change editing");
-    const result=JSON.parse(r.stdout);
-    if(!result.ok)throw Error(result.error||"Change editing failed");
-    return result;
+    return pythonResult(r.stdout,"Change editing failed");
   }
 
   async loadDetail(path,cx) {
@@ -1713,6 +1713,6 @@ export default class GitUi extends View {
     this.filterInput?.release(); this.textarea?.release();
     this.commentInput?.release(); this.noteInput?.release();
     this.branches?.search?.release(); this.branches?.field?.release();
-    if (this.pinned && this._busy && shared("agent-workbench.git-operation")===this.operationToken) {setShared("agent-workbench.git-busy", false);setShared("agent-workbench.git-operation",null);}
+    if (this.pinned && this._busy) releaseGitOperation(this.operationToken);
   }
 }

@@ -10,6 +10,7 @@ import { TabDrag, tabSlots, TAB_MOTION, RailDrag, railItems, RAIL_METRICS, railH
 import { RepositoryDiscovery } from "./repository-discovery.js";
 import { workspaceLocation } from "./workspaces.js";
 import { WindowControls } from "./window-controls.js";
+import { mapConcurrent } from "./tasks.js";
 
 const KEY = "agent-workbench.";
 const get = name => shared(KEY + name);
@@ -63,10 +64,7 @@ export default class Navigation extends View {
     this.busy = true;
     cx.spawn(async cx => {
       try {
-        let cursor = 0;
-        await Promise.all(Array.from({length: Math.min(3,due.length)}, async () => {
-          while(cursor < due.length) {
-            const item = due[cursor++];
+        await mapConcurrent(due, 3, async item => {
             try {
               const args = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
               const query = rest => exec("git", [...args,...rest], {cwd:item.cwd,on:item.on,timeout:10000});
@@ -81,8 +79,7 @@ export default class Navigation extends View {
               }
             } catch(error) { this.discoveryError = String(error); }
             this.checked[item.key] = Date.now();
-          }
-        }));
+        });
         this.publish(tabLocations(spaces(),panes()), signature);
         this.reconcileFocus();
       } finally { this.busy = false; cx.notify(); }

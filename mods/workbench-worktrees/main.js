@@ -10,6 +10,7 @@ import {visibleRepositories} from './repository-model.js';
 import {refreshRepositories} from './repositories.js';
 import {RepositoryFilter} from './repository-filter.js';
 import {gitData} from './git-client.js';
+import {mapConcurrent} from './tasks.js';
 import {WorktreeDeletion} from './delete-menu.js';
 
 const get=k=>shared('agent-workbench.'+k);
@@ -57,13 +58,11 @@ export default class Worktrees extends View {
     if(!project||!repositories.length){this.loadedAt=Date.now();cx.notify();return;}
     this.loading=true;
     cx.spawn(async cx=>{try{
-      const results=new Map(),errors=[];let index=0;
-      await Promise.all(Array.from({length:Math.min(3,repositories.length)},async()=>{
-        while(index<repositories.length){const repo=repositories[index++];
+      const results=new Map(),errors=[];
+      await mapConcurrent(repositories,3,async repo=>{
           try{results.set(repo.id,await gitData({action:'worktrees',repository:repo},project.on));}
           catch(error){errors.push(repo.name+': '+String(error.message||error));}
-        }
-      }));
+      });
       if(generation!==this.generation||context!==this.key()||get('git-busy'))return;
       const inventory=get('repositories')||{},scan=inventory[project.id];
       if(scan){

@@ -9,6 +9,8 @@ import {allWorkspaces,activeWorkspace,selectWorkspace,registerWorkspace,renameWo
 import {menuRows,branchMenuActions,branchStarKey} from './branches.js';
 import {joinHistories,branchGroups,graphRequest,commitId} from './log-model.js';
 import {gitData,workspaceOperation} from './git-client.js';
+import {holdGitOperation,releaseGitOperation} from './git-operation.js';
+import {mapConcurrent} from './tasks.js';
 import {TransferResolution} from './transfer-resolution.js';
 import {sideBySide,unified} from './history-diff.js';
 const get=k=>shared('agent-workbench.'+k);
@@ -42,8 +44,8 @@ export default class GitToolWindow extends View {
     }});
   }
   key(){const p=workspaceProject();return JSON.stringify([p?.id,p?.on,visibleRepositories(p,get('repositories'),get('git-filters')).map(r=>[r.id,r.root])]);}
-  begin(){if(get('git-busy'))return false;this.operation=`branches-${Date.now()}-${Math.random()}`;put('git-operation',this.operation);put('git-busy',true);return true;}
-  end(){if(get('git-operation')===this.operation){put('git-operation',null);put('git-busy',false);}this.operation=null;}
+  begin(){if(get('git-busy'))return false;this.operation=holdGitOperation('branches');return true;}
+  end(){releaseGitOperation(this.operation);this.operation=null;}
   columnWidths(){
     const saved=get('git-column-widths');
     const left=Number.isFinite(saved?.left)?Math.max(160,Math.min(500,saved.left)):240;
@@ -69,13 +71,13 @@ export default class GitToolWindow extends View {
     const repositories=visibleRepositories(p,get('repositories'),get('git-filters'));
     this.loading=true;this.again=false;this.revision=get('refresh');
     cx.spawn(async cx=>{try{
-      const scans=[],errors=[];let index=0;
+      const scans=[],errors=[];
       if(p&&this.recoveredProject!==p.id){this.recoveredProject=p.id;
         try{const recovery=await workspaceOperation({action:'recover',root:p.root},p.on);if(recovery.pending?.length&&context===this.key()){this.pendingTransfer={project:p.id,workspace:recovery.pending[0]};put('checkout-result',this.pendingTransfer);}}
         catch(error){errors.push('Transfer recovery: '+String(error.message||error));}}
-      await Promise.all(Array.from({length:Math.min(3,repositories.length)},async()=>{while(index<repositories.length){const repo=repositories[index++];
+      await mapConcurrent(repositories,3,async repo=>{
          try{scans.push(await gitData({action:'scan',repository:repo,limit:this.limit},p.on));}
-        catch(error){errors.push(`${repo.name}: ${error.message||error}`);}}}));
+        catch(error){errors.push(`${repo.name}: ${error.message||error}`);}});
       if(generation!==this.generation||context!==this.key())return;
       this.scans=scans;this.groups=branchGroups(scans);this.error=errors.join('\n')||null;
       const inventory=get('repositories')||{},scan=inventory[p?.id];

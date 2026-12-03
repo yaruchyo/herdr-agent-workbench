@@ -49,6 +49,13 @@ outputs[home/'mods/workbench-worktrees/repository-filter.js'] = '// GENERATED fr
 outputs[home/'mods/workbench-worktrees/git-client.js'] = '// GENERATED from workbench-branches/git-client.js; run scripts/sync-workbench-ui.py.\n' + (home/'mods/workbench-branches/git-client.js').read_text()
 for mod in ['workbench-files','workbench-worktrees']:
     outputs[home/'mods'/mod/'worktree-editors.js'] = '// GENERATED from ui/worktree-editors.js; run scripts/sync-workbench-ui.py.\n' + (home/'ui/worktree-editors.js').read_text()
+for name, consumers in {
+    'git-operation.js': ['workbench-git', 'workbench-branches', 'workbench-worktrees'],
+    'python-helper.js': ['workbench-git', 'workbench-branches', 'workbench-worktrees'],
+    'tasks.js': ['workbench-nav', 'workbench-git', 'workbench-branches', 'workbench-worktrees'],
+}.items():
+    for mod in consumers:
+        outputs[home/'mods'/mod/name] = '// GENERATED from ui/' + name + '; run scripts/sync-workbench-ui.py.\n' + (home/'ui'/name).read_text()
 
 # Layout JSON accepts numbers rather than token references. Update only existing
 # radius fields in this personal layout, retaining its formatting and other edits.

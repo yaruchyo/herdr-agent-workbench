@@ -1,6 +1,8 @@
 import {div} from 'gpui-kit';
 import {v_flex,h_flex,Popup} from 'gpui-base';
-import {exec,readTextFile,appHome,shared,setShared,terminals,panes} from 'herdr';
+import {readTextFile,appHome,shared,setShared,terminals,panes} from 'herdr';
+import {runPythonHelper} from './python-helper.js';
+import {holdGitOperation,releaseGitOperation} from './git-operation.js';
 import {RADIUS} from './geometry.js';
 import {workspaceProject,allCheckoutWorkspaces,removeWorkspaceCheckouts} from './workspaces.js';
 import {prepareWorktreeEditors,finishWorktreeEditors} from './worktree-editors.js';
@@ -35,12 +37,10 @@ export class WorktreeDeletion {
   }
   async call(request,on){
     const source=await readTextFile(appHome()+'/mods/workbench-worktrees/delete_worktree.py');
-    const result=await exec('python3',['-c',source,JSON.stringify(request)],{on,timeout:600000});
-    if(result.code)throw Error(result.stderr||result.stdout);
-    const value=JSON.parse(result.stdout);if(!value.ok)throw Error(value.error);return value;
+    return runPythonHelper(['-c',source,JSON.stringify(request)],{on,timeout:600000});
   }
-  begin(){if(get('git-busy'))return false;this.busy=true;this.operation='worktree-delete-'+Date.now()+'-'+Math.random();put('git-operation',this.operation);put('git-busy',true);return true;}
-  end(){if(get('git-operation')===this.operation){put('git-operation',null);put('git-busy',false);}this.operation=null;this.busy=false;}
+  begin(){if(get('git-busy'))return false;this.busy=true;this.operation=holdGitOperation('worktree-delete');return true;}
+  end(){releaseGitOperation(this.operation);this.operation=null;this.busy=false;}
   ask(cx){
     const menu=this.menu;if(!this.enabled(menu)||!this.begin())return;
     menu.confirm=true;menu.error=null;menu.discard=false;cx.notify();
