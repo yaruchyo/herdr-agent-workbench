@@ -93,6 +93,13 @@ machine. Those are historical verification records, not dependencies of this fol
 Portable behavior checks use Node.js 22.18+ and Python's built-in test runners:
 `node --test tests/*.test.mjs` and `python3 -B -m unittest discover -s tests`.
 Git tests use disposable repositories and an isolated home; they do not use your remotes.
+With Herdr installed, `python3 -B tests/native_check.py` checks nine populated
+Commit states using memory-only targets. Its optional `--live <screenshot-folder>`
+opens a temporary fixture overlay, captures those states, and removes the fixture.
+
+Commit's message sizing, change-edit operations and review delivery live in
+`commit-message.js`, `change-edits.js` and `review-comments.js`. They retain the
+same view-owned state; `main.js` explicitly attaches their methods to `GitUi`.
 
 ## What the workbench runs
 

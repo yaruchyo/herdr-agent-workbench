@@ -90,6 +90,34 @@ class GitHelpers(unittest.TestCase):
         self.assertIn('changed', result['error'])
         self.assertEqual((tree / 'file.txt').read_text(), 'new edit\n')
 
+    def test_diff_rollback_and_undo_preserve_staging_and_reject_stale_edits(self):
+        file = self.repo / 'file.txt'
+        file.write_text('staged\n'); self.git('add', 'file.txt'); file.write_text('working\n')
+        prepared = self.helper('workbench-git', 'change_ops.py', {'action': 'prepare', 'paths': ['file.txt']})
+        self.assertTrue(prepared['ok'])
+        restored = self.helper('workbench-git', 'change_ops.py', {'action': 'rollback', 'files': prepared['files']})
+        self.assertTrue(restored['ok'], restored)
+        self.assertEqual(file.read_text(), 'base\n')
+        undone = self.helper('workbench-git', 'change_ops.py', {'action': 'undo', 'record': restored['record']})
+        self.assertTrue(undone['ok'], undone)
+        self.assertEqual(file.read_text(), 'working\n')
+        self.assertEqual(self.git('show', ':file.txt'), 'staged')
+        stale = self.helper('workbench-git', 'change_ops.py', {'action': 'prepare', 'paths': ['file.txt']})
+        file.write_text('newer external edit\n')
+        rejected = self.helper('workbench-git', 'change_ops.py', {'action': 'rollback', 'files': stale['files']})
+        self.assertFalse(rejected['ok'])
+        self.assertEqual(file.read_text(), 'newer external edit\n')
+
+    def test_confirmed_disposable_worktree_removal_preserves_branch(self):
+        tree = self.folder / 'linked'; self.git('worktree', 'add', '-b', 'feature', str(tree))
+        member = {'repository': self.identity['id'], 'root': str(self.repo), 'cwd': str(tree), 'name': 'feature'}
+        plan = self.helper('workbench-worktrees', 'delete_worktree.py', {'action': 'plan', 'members': [member]})
+        self.assertTrue(plan['ok'], plan)
+        result = self.helper('workbench-worktrees', 'delete_worktree.py', {'action': 'remove', 'members': plan['members']})
+        self.assertTrue(result['results'][0]['ok'], result)
+        self.assertFalse(tree.exists())
+        self.assertTrue(self.git('rev-parse', 'feature'))
+
 
 if __name__ == '__main__':
     unittest.main()

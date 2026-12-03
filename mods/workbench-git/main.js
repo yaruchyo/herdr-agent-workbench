@@ -7,21 +7,22 @@ import { View, div, svg, image } from "gpui-kit";
 import { RADIUS } from "./geometry.js";
 import { frostedSelection } from "./selection.js";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Scrollbar, ScrollHandle, v_virtual_list, VirtualListScrollHandle, Popup } from "gpui-base";
-import { spaces, panes, focused, agents, knownAgents, exec, hc, run, readTextFile, watchFolder, theme, settings, props, closeOverlay, shared, setShared, layout, nextCommand, checking, appHome, window } from "herdr";
+import { spaces, panes, focused, exec, run, readTextFile, watchFolder, theme, settings, props, closeOverlay, shared, setShared, layout, nextCommand, checking, window } from "herdr";
 import { buildTree, flattenTree, dirPaths, filterFiles } from "./tree.js";
 import { splitDiff, sideBySide, unified, addedLines, countLines, gaps, withContext, fileLines } from "./diff.js";
-import { anchorOf, wrapText, reviewPrompt, fingerprint, viewedPaths } from "./review.js";
+import { anchorOf, wrapText, fingerprint, viewedPaths } from "./review.js";
 import { BranchMenu } from "./branch-menu.js";
-import { markBlocks, wordParts } from "./change-model.js";
 import { StagingQueue } from "./staging.js";
 import { panelShell, panelHeader, panelBody, workspaceFrame, workspaceColumns, compactReview } from "./panel.js";
 import { gitReview, refreshRepositories, repositoryEmptyMessage } from "./repositories.js";
-import {activeWorkspace,activeWorkspaceKey,workspaceProject} from './workspaces.js';
+import {activeWorkspace,workspaceProject} from './workspaces.js';
 import {WorkspaceChanges} from './workspace-controller.js';
 import {groupedChanges,normalizeGrouping} from './workspace-changes.js';
 import {SplitView} from './split-view.js';
 import {holdGitOperation,releaseGitOperation} from './git-operation.js';
-import {pythonResult} from './python-helper.js';
+import {commitMessage,MESSAGE_SIZE} from './commit-message.js';
+import {changeEdits} from './change-edits.js';
+import {reviewComments} from './review-comments.js';
 
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie):
 // the folder watch would see it, and every refresh would start the next one.
@@ -68,8 +69,6 @@ const REVIEWS = "git-ui.reviews";
 const VIEWED_KEY = "octo-git.viewed";
 const GROUPING_KEY = "agent-workbench.commit-grouping";
 const GROUPING_OPTIONS = [["directory", "Directory"], ["repository", "Repository"], ["status", "Status"]];
-const MESSAGE_HEIGHT_KEY = "agent-workbench.commit-message-height";
-const MESSAGE_SIZE = { min: 32, max: 400, handle: 6, padding: 8, gap: 8, actions: 28, tree: 72 };
 
 const icon = (name) => `mods/workbench-git/${name}.svg`;
 const jb = (name) => svg(`mods/workbench-nav/icons/${name}.svg`).size(16).text_color(theme().muted);
@@ -746,96 +745,6 @@ export default class GitUi extends View {
     if(this.details&&!this.stagingQueue)this.loadDetail(path,cx);
   }
 
-  async editorCall(request,root=this.root,on=this.on) {
-    if(!this.editorSource)this.editorSource=await readTextFile(`${appHome()}/mods/workbench-git/change_ops.py`);
-    if(!this.editorSource)throw Error("Change editor helper is unavailable");
-    const r=await exec("python3",["-c",this.editorSource,JSON.stringify(request)],{cwd:root,on,timeout:30000});
-    if(r.code!==0)throw Error(r.stderr.trim()||"Python 3 is required for interactive change editing");
-    return pythonResult(r.stdout,"Change editing failed");
-  }
-
-  async loadDetail(path,cx) {
-    this.workspace?.selectTarget();
-    const file=this.workspace?.file(path),root=file?.member.cwd||this.root,on=file?.member.on||this.on,staged=this.stagedView,request=++this.detailRequest;
-    const workspaceContext=this.workspace?.context;
-    this.detailLoading=true;
-    try {
-      const detail=await this.editorCall({action:"snapshot",path:file?.rawPath||path,staged},root,on);
-      if(this.workspace&&workspaceContext!==activeWorkspaceKey())return;
-      if(request!==this.detailRequest||root!==this.root||on!==this.on||path!==this.selected||root!==this.reviewLocation().cwd)return;
-      if(this.details.get(path)?.token!==detail.token)this.copySelection=null;
-      detail.stagedView=staged;this.details.set(path,detail);
-      const entry=this.rowsOf(detail.lines);
-      for(const mode of ["split","unified"])entry[mode].rows=markBlocks(entry[mode].rows,detail.blocks);
-      if(!detail.lines.length)entry.notice=staged?"No staged text changes":"No text changes";
-      for(const mode of ["split","unified"])for(const row of entry[mode].rows)if(row.kind==="line"&&row.left&&row.right&&row.left.type==="del"&&row.right.type==="add"){
-        row.left.parts=wordParts(row.left.text,row.right.text);row.right.parts=wordParts(row.right.text,row.left.text);
-      }
-      this.diffs.set(path,entry);this.sources.set(path,fileLines(detail.newText));this.changeList=null;
-      this.rebuild();this.detailError=null;
-      setShared("agent-workbench.change-editor",{root,path,staged,blocks:detail.blocks.length,ready:true});
-      if(this.restoreTop!=null){this.scroll.scroll_to_item(Math.min(this.restoreTop,Math.max(0,this.items.length-1)),"top");this.restoreTop=null;}
-    }catch(error){if(request===this.detailRequest){this.details.delete(path);this.detailError=String(error.message||error);setShared("agent-workbench.change-editor",{root,path,staged,ready:false,error:this.detailError});this.diffs.set(path,{notice:this.detailError});this.rebuild();}}
-    finally{if(request===this.detailRequest)this.detailLoading=false;cx.notify();}
-  }
-
-  history() {
-    const key=this.reviewKey;
-    if(!this.histories.has(key))this.histories.set(key,{undo:[],redo:[]});
-    return this.histories.get(key);
-  }
-
-  performEdit(request,label,cx,historyDirection=null) {
-    if(this.busy||this.loading||this.detailLoading||!this.matchesReview())return;
-    const root=this.root,on=this.on,history=this.history(),top=this.top;
-    if(this.workspace&&request.files){
-      const targets=request.files.map(f=>({...f,target:this.workspace.file(f.path)}));
-      if(targets.some(f=>!f.target||f.target.member.cwd!==root)){this.note="Select files from one checkout for this edit.";cx.notify();return;}
-      request={...request,files:targets.map(({target,...f})=>({...f,path:target.rawPath}))};
-    }
-    this.busy=true;this.note=null;this.editMenu=null;this.rollbackDialog=null;
-    cx.spawn(async cx=>{
-      try {
-        const result=await this.editorCall(request,root,on);
-        if(historyDirection){history[historyDirection].pop();history[historyDirection==="undo"?"redo":"undo"].push(result.record);}
-        else {history.undo.push(result.record);history.redo=[];if(history.undo.length>50)history.undo.shift();}
-        this.keepSelected=this.selected;this.restoreTop=top;this.copySelection=null;this.done=label;
-        setShared("agent-workbench.refresh",Date.now());
-      }catch(error){this.note=String(error.message||error);}
-      finally{this.busy=false;this.refresh(cx);cx.notify();}
-    });cx.notify();
-  }
-
-  revertBlock(item,cx) {
-    const detail=this.details.get(item.path);
-    if(!detail||detail.stagedView||item.block==null)return;
-    this.performEdit({action:"revert",files:[{path:item.path,token:detail.token,block:item.block}]},"Change reverted",cx);
-  }
-
-  undoEdit(direction,cx) {
-    const record=this.history()[direction].at(-1);if(!record)return;
-    // Every inverse operation returns a new exact snapshot record. Undoing
-    // that inverse is redo, including staging state and file creation/deletion.
-    this.performEdit({action:"undo",record},direction==="undo"?"Rollback undone":"Rollback redone",cx,direction);
-  }
-
-  askRollback(cx) {
-    if(this.busy||!this.matchesReview())return;
-    const paths=[...(this.highlighted.size?this.highlighted:new Set(this.selected?[this.selected]:[]))];
-    if(!paths.length)return;
-    const root=this.root,on=this.on;
-    const selectedFiles=this.workspace?paths.map(p=>this.workspace.file(p)):null;
-    if(selectedFiles?.some(f=>!f||f.member.cwd!==root)){this.note="Select files from one checkout to roll back together.";cx.notify();return;}
-    this.rollbackDialog={paths,loading:true,root,on};
-    cx.spawn(async cx=>{
-      try{const result=await this.editorCall({action:"prepare",paths:selectedFiles?selectedFiles.map(f=>f.rawPath):paths},root,on);
-        if(selectedFiles)result.files=result.files.map(f=>({...f,path:selectedFiles.find(s=>s.rawPath===f.path)?.path||f.path}));
-        if(this.rollbackDialog?.root===root&&this.rollbackDialog.on===on&&this.root===root&&this.on===on){this.rollbackDialog.files=result.files;this.rollbackDialog.loading=false;}}
-      catch(error){this.note=String(error.message||error);this.rollbackDialog=null;}
-      cx.notify();
-    });cx.notify();
-  }
-
   selectFile(path,event,cx) {
     if(event?.modifiers?.secondary||event?.modifiers?.platform){
       this.highlighted.has(path)?this.highlighted.delete(path):this.highlighted.add(path);
@@ -1135,102 +1044,6 @@ export default class GitUi extends View {
     if (x >= cancel && x <= cancel + DRAFT.cancel) this.cancelDraft(cx);
   }
 
-  // One comment box at a time. One with unsaved text stays, and so does the one
-  // already on this line: the click brings it back into view.
-  openDraft(target, cx) {
-    const d = this.draft;
-    const same = d && (target.id ? d.id === target.id : !d.id && d.path === target.path && d.side === target.side && d.line === target.line);
-    if (d && (same || this.commentText.trim())) return this.showDraft(cx);
-    this.draft = { ...target };
-    this.commentText = target.text ?? "";
-    this.commentInput.set_value(this.commentText);
-    this.showDraft(cx);
-  }
-
-  // Its file unfolds, and the list scrolls just enough to show the whole box.
-  showDraft(cx) {
-    this.openFiles.set(this.draft.path, true);
-    this.rebuild();
-    const foot = this.keyIndex.get("d:foot");
-    if (foot !== undefined) this.scroll.scroll_to_item(foot);
-    this.commentInput.focus();
-    cx.notify();
-  }
-
-  saveDraft(cx) {
-    const text = this.commentText.trim(), d = this.draft;
-    if (!d || !text || !this.reviewKey) return;
-    const comment = { id: d.id ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, path: d.path, side: d.side, line: d.line, code: d.code, text };
-    const list = this.comments;
-    this.draft = null;
-    this.saveComments(d.id ? list.map((c) => c.id === d.id ? comment : c) : [...list, comment]);
-    cx.notify();
-  }
-
-  cancelDraft(cx) {
-    this.draft = null;
-    this.rebuild();
-    cx.notify();
-  }
-
-  deleteComment(id, cx) {
-    if (this.draft?.id === id) this.draft = null;
-    this.saveComments(this.comments.filter((c) => c.id !== id));
-    cx.notify();
-  }
-
-  openSubmit(cx) {
-    this.submitting = true; this.sendError = null;
-    const on = this.on;
-    cx.spawn(async (cx) => {
-      try { this.known = (await knownAgents({ on })).filter((a) => a.installed); }
-      catch { this.known = []; }
-      cx.notify();
-    });
-    this.noteInput.focus();
-    cx.notify();
-  }
-
-  closeSubmit(cx) {
-    this.submitting = false;
-    cx.notify();
-  }
-
-  // Where a review can go: the agents running in this space (not one waiting on
-  // a question: the review would land in its answer), or a new one in its own tab.
-  targets() {
-    const project = this.pinned ? (shared("agent-workbench.projects") || []).find(p => p.id === shared("agent-workbench.project")) : null;
-    const running = agents().filter((a) => project ? project.tabs.some(t => t.tab === a.tab) : a.space === this.space).map((a) => {
-      const tab = /^\d+$/.test(a.tab_name) ? `tab ${a.tab_name}` : a.tab_name, blocked = a.status === "blocked";
-      return { key: a.address, address: a.address, label: `${a.program?.name ?? a.app ?? "Agent"} · ${tab}`, program: a.program, status: a.status, enabled: !blocked, hint: blocked ? "needs an answer first" : "" };
-    });
-    const fresh = this.known.map((a) => ({ key: `new:${a.key}`, run: a.run, label: `New ${a.name}`, program: a, enabled: true, hint: "new tab" }));
-    return [...running, ...fresh];
-  }
-
-  // Sends the review as one message: pasted into a running agent (`hc send`), or as
-  // a new agent tab's first message. Comments clear only once it went out.
-  send(target, cx) {
-    if (this.sending) return;
-    const text = reviewPrompt({ root: this.root, branch: this.branch, note: this.noteInput.value(), comments: this.comments, order: this.order });
-    this.sending = true; this.sendError = null;
-    cx.spawn(async (cx) => {
-      try {
-        if (target.address) {
-          const r = await hc(["send", target.address, text]);
-          if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `hc send exited ${r.code}`);
-          run("agent.focus", { terminal: target.address });
-        } else {
-          run("tab.new", { ...(this.space ? { space: this.space } : {}), folder: this.root, argv: target.run, task: text, name: "Review" });
-        }
-        if (this.comments.length) this.saveComments([]);
-        this.submitting = false; this.noteInput.set_value("");
-      } catch (e) { this.sendError = `Send failed: ${e?.message ?? e}`; }
-      finally { this.sending = false; cx.notify(); }
-    });
-    cx.notify();
-  }
-
   checkbox(state, t) {
     return div().size(BOX).flex_none().rounded(RADIUS.checkbox).border_1().flex().items_center().justify_center()
       .border_color(state === "none" ? t.input : t.foreground)
@@ -1528,62 +1341,6 @@ export default class GitUi extends View {
       .when(this.submitting, (e) => e.content(panel));
   }
 
-  commitMessageLimit() {
-    const overhead=MESSAGE_SIZE.handle+2*MESSAGE_SIZE.padding+MESSAGE_SIZE.gap+(this.messageFooterHeight??MESSAGE_SIZE.actions)+MESSAGE_SIZE.tree;
-    return Math.max(MESSAGE_SIZE.min,Math.min(MESSAGE_SIZE.max,(this.messageAreaHeight??Infinity)-overhead));
-  }
-
-  commitMessageHeight() {
-    const saved=shared(MESSAGE_HEIGHT_KEY),preferred=this.messageSizeDrag?.height??(Number.isFinite(saved)?saved:MESSAGE_SIZE.min);
-    return Math.max(MESSAGE_SIZE.min,Math.min(this.commitMessageLimit(),preferred));
-  }
-
-  messageFits() {
-    const minimum = MESSAGE_SIZE.min + MESSAGE_SIZE.handle + 2 * MESSAGE_SIZE.padding + MESSAGE_SIZE.gap
-      + (this.messageFooterHeight ?? MESSAGE_SIZE.actions) + MESSAGE_SIZE.tree;
-    return (this.messageAreaHeight ?? Infinity) >= minimum;
-  }
-
-  measureMessageArea(size,cx) {
-    const zoom=Number(settings().zoom)||1,height=size.height/zoom,width=size.width/zoom;
-    if(Math.abs(height-(this.messageAreaHeight??-1))<0.5&&Math.abs(width-(this.messageAreaWidth??-1))<0.5)return;
-    this.messageAreaHeight=height;this.messageAreaWidth=width;this.messageSizeDrag=null;
-    if(!this.messageFits())this.textarea?.blur?.();
-    cx.notify();
-  }
-
-  startMessageResize(event,cx) {
-    if (!this.messageFits()) return;
-    const height=this.commitMessageHeight();
-    this.messageSizeDrag={y:event.position.y,start:height,height,zoom:Number(settings().zoom)||1,project:shared("agent-workbench.project")};
-    this.treeFocus.focus();cx.stop_propagation();cx.notify();
-  }
-
-  moveMessageResize(event,cx) {
-    const drag=this.messageSizeDrag;if(!drag)return;
-    if(event.pressed_button!=="left"||drag.zoom!==(Number(settings().zoom)||1)||drag.project!==shared("agent-workbench.project")||window()?.active===false){
-      this.messageSizeDrag=null;cx.notify();return;
-    }
-    const height=Math.max(MESSAGE_SIZE.min,Math.min(this.commitMessageLimit(),drag.start+(drag.y-event.position.y)/drag.zoom));
-    if(drag.height!==height){drag.height=height;cx.notify();}
-  }
-
-  finishMessageResize(event,cx) {
-    this.moveMessageResize({...event,pressed_button:"left"},cx);
-    const drag=this.messageSizeDrag;if(!drag)return;
-    this.messageSizeDrag=null;
-    if(Math.abs(drag.height-drag.start)>=0.5)setShared(MESSAGE_HEIGHT_KEY,Math.round(drag.height));
-    cx.notify();
-  }
-
-  messageResizeHandle(t) {
-    return div().id("commit-message-resize").h(MESSAGE_SIZE.handle).w_full().flex_none().flex().items_center().cursor_row_resize()
-      .tooltip("Drag up to enlarge the commit message; drag down to shrink")
-      .bg(this.messageSizeDrag?t.hover:t.background).hover(s=>s.bg(t.hover))
-      .on_mouse_down("left",(event,cx)=>this.startMessageResize(event,cx))
-      .child(div().h(1).w_full().bg(this.messageSizeDrag?t.muted:t.border));
-  }
-
   render(cx) {
     if (this.launcher) return div();
     if (this.asButton) return this.renderButton();
@@ -1716,3 +1473,5 @@ export default class GitUi extends View {
     if (this.pinned && this._busy) releaseGitOperation(this.operationToken);
   }
 }
+
+Object.assign(GitUi.prototype, commitMessage, changeEdits, reviewComments);

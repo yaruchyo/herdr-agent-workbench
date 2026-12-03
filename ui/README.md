@@ -192,6 +192,13 @@ give a 6 px window-edge-to-icon margin and 6 px icon-to-content margin on both s
 
 ## Distributing updates
 
+Three small shared mechanisms use the same generated-copy distribution:
+`git-operation.js` owns busy-token publication/release (callers retain admission
+checks), `python-helper.js` handles execution/result decoding (callers retain
+source loading, flags, targets and timeouts), and `tasks.js` bounds concurrent
+reads (callers retain error handling and stale-result checks). These modules do
+not retain a view's `cx` or own timers. Edit their canonical `ui/` sources.
+
 `ui/selection.js` owns the shared frosted navigation finish. Call
 `frostedSelection(element, theme, height)` before adding foreground children, and only
 for selected navigation controls. It adds absolute, rounded/clipped decorative
