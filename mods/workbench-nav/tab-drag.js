@@ -36,8 +36,8 @@ export function horizontalTabTarget({ order, widths, gap, id, left, height, item
 }
 
 export class TabDrag {
-  constructor({ kind, id, project, ids, widths, gap, zoom, position, grab, bounds, offset = 0, itemHeight = 34 }) {
-    Object.assign(this, { kind, id, project, gap, zoom, bounds, offset, itemHeight });
+  constructor({ kind, id, project, ids, widths, gap, zoom, position, grab, bounds, offset = 0, itemHeight = 34, axis = 'horizontal' }) {
+    Object.assign(this, { kind, id, project, gap, zoom, bounds, offset, itemHeight, axis });
     this.original = [...ids];
     this.order = [...ids];
     this.widths = { ...widths };
@@ -58,14 +58,18 @@ export class TabDrag {
     this.pointer = { ...position };
     this.bounds = { ...bounds };
     this.offset = offset;
-    const x = (position.x - bounds.x) / this.zoom;
-    const y = (position.y - bounds.y) / this.zoom;
-    const width = bounds.width / this.zoom, height = bounds.height / this.zoom;
+    // Vertical lists use the exact same magnetic targets, with axes exchanged.
+    // widths/left/x remain main-axis extents; top/y are cross-axis coordinates.
+    const vertical = this.axis === 'vertical';
+    const x = (vertical ? position.y - bounds.y : position.x - bounds.x) / this.zoom;
+    const y = (vertical ? position.x - bounds.x : position.y - bounds.y) / this.zoom;
+    const width = (vertical ? bounds.height : bounds.width) / this.zoom;
+    const height = (vertical ? bounds.width : bounds.height) / this.zoom;
     this.valid = x >= 0 && x <= width && y >= 0 && y <= height;
     this.x = x;
     this.y = y;
     this.active ||= Math.hypot(position.x - this.start.x, position.y - this.start.y) >= DRAG_THRESHOLD * this.zoom;
-    this.left = x - this.grab.x + offset;
+    this.left = x - (vertical ? this.grab.y : this.grab.x) + offset;
     const from = this.order.indexOf(this.id);
     let to = from;
     if (this.kind === 'rail') {

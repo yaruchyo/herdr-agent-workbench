@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import { checkoutWorkspaces, featureWorkspaces, workspaceSelection } from '../ui/workspace-model.js';
 import { selectRepository, visibleRepositories } from '../ui/repository-model.js';
 import { buildProjects, locationKey, orderedTabs, projectOrder } from '../mods/workbench-nav/model.js';
-import { agentRows } from '../mods/workbench-agents/model.js';
+import { agentRows, agentTabs } from '../mods/workbench-agents/model.js';
+import { TabDrag, TAB_MOTION } from '../mods/workbench-nav/tab-drag.js';
+import './herdr-loader.mjs';
+const {default:Navigation}=await import('../mods/workbench-nav/main.js');
+const {default:Agents}=await import('../mods/workbench-agents/main.js');
 
 const project={id:'p',root:'/project',on:null};
 const repos=[{id:'a',name:'a',root:'/project/a',worktrees:[{path:'/project/a',branch:'main'},{path:'/trees/feature/a',branch:'feature'}]},
@@ -76,4 +80,109 @@ test('closing a row targets its pane in split tabs, its tab otherwise, or the ba
   assert.deepEqual(closeAction({address:'a',pane:'p1',tab:'t1'},panes),{command:'tab.close',args:{id:'t1'}});
   assert.deepEqual(closeAction({address:'b',pane:'p2',tab:'t2'},panes),{command:'pane.close',args:{pane:'p2'}});
   assert.deepEqual(closeAction({address:'kid',pane:null,tab:null},panes),{command:'terminal.kill',args:{terminal:'kid'}});
+});
+
+test('vertical agent motion previews the same magnetic slots and springs as terminal tabs', () => {
+  const key=n=>'agent-workbench.'+n;
+  const project={id:'p',name:'Project',tabs:['a','shell','b','c'].map(tab=>({tab}))};
+  const other={id:'q',name:'Other',tabs:[{tab:'d'}]};
+  const panes=[['one','a'],['two','b'],['split','b'],['three','c'],['other','d']].map(([terminal,tab])=>({terminal,tab,pane:'pane-'+terminal}));
+  const terminals=panes.map(p=>({address:p.terminal,state:'live',program:{agent:true,name:'Agent'}}));
+  terminals.push({address:'helper',parent:'two',state:'live',program:{agent:true}});
+  const state=new Map([[key('projects'),[project,other]],[key('catalog'),[project,other]],
+    [key('project'),'p'],[key('history-terminal'),'one']]);
+  const calls=[];
+  const element=()=>{
+    const node={styles:{},nodes:[],events:{},springs:{}};
+    const e=new Proxy(node,{get:(target,k)=>k in target?target[k]:(...args)=>{
+      if(k==='when'){if(args[0])args[1](e);}
+      else if(k==='child')node.nodes.push(args[0]);
+      else if(k==='children')node.nodes.push(...args[0]);
+      else if(k==='spring')node.springs[args[0]]=args[1];
+      else if(k.startsWith('on_'))node.events[k+(typeof args[0]==='string'?':'+args[0]:'')]=args.at(-1);
+      else node.styles[k]=args[0];
+      return e;
+    }});
+    return e;
+  };
+  globalThis.testHerdr={state,panes,terminals,agents:[],settings:{zoom:1},window:{active:true},
+    spaces:[{id:'space',tabs:[...project.tabs,...other.tabs].map(t=>({id:t.tab}))}],run:(...args)=>calls.push(args),element};
+  let offset=0;
+  const view=Object.assign(Object.create(Agents.prototype),{menuFocus:{focus(){},is_focused:()=>false},isOpen:()=>true,
+    actions:{isMarked:()=>false},agentScroll:{offset:()=>({y:offset})}});
+  const nav=Object.create(Navigation.prototype),cx={notify(){},stop_propagation(){}};
+  const press=(y=100)=>({position:{x:150,y:y+15},local_position:{x:50,y:15},bounds:{x:100,y,width:200,height:30},button:'left'});
+  const move=y=>({position:{x:150,y},pressed_button:'left',bounds:{x:100,y:80,width:200,height:250}});
+  const row=id=>view.rows().find(r=>r.address===id),ids=()=>view.rows().map(r=>r.address);
+  const render=()=>view.agentStrip({id:'p',members:view.rows().filter(a=>a.projectId==='p')},a=>view.row(a));
+  const motions=()=>new Map(render().nodes.filter(n=>n.styles.id?.startsWith('agent-motion-')).map(n=>[n.styles.id.slice(13),n]));
+  const before=motions();assert.equal(before.get('two').styles.top,30);
+  const positions=()=>Object.fromEntries([...motions()].map(([id,n])=>[id,n.styles.top]));
+  assert.deepEqual(positions(),{one:0,two:30,helper:60,split:90,three:120});
+  view.startDrag(row('one'),press(),cx);
+  assert.equal(view.drag.axis,'vertical');assert.deepEqual(view.drag.widths,{a:30,b:90,c:30});
+  const horizontal=new TabDrag({kind:'terminals',id:'a',project:'p',ids:['a','b','c'],widths:{a:30,b:90,c:30},
+    gap:0,zoom:1,position:{x:115,y:150},grab:{x:15,y:50},bounds:{x:100,y:100,width:150,height:200},itemHeight:200});
+  for(const y of [121,180,183,197,210]) {
+    view.updateDrag(move(y),cx);horizontal.update({x:y,y:150});
+    assert.deepEqual(view.drag.order,horizontal.order);
+    assert.equal(view.drag.left,horizontal.left);
+  }
+  assert.deepEqual(view.drag.order,['b','a','c']);
+  assert.equal(state.get(key('tab-order')),undefined,'preview does not persist before release');
+  assert.deepEqual(positions(),{two:0,helper:30,split:60,three:120,one:95});
+  for(const [id,n] of motions()) {
+    assert.equal(n.styles.id,before.get(id).styles.id,'same native element through idle and drag');
+    assert.deepEqual(n.springs.top,id==='one'?TAB_MOTION.follow:TAB_MOTION.settle);
+    assert.equal(n.styles.opacity,1);
+  }
+  assert(render().nodes.some(n=>n.styles.id==='agent-insertion'));
+  view.finishDrag({...move(210),button:'left'},cx);
+  assert.deepEqual(calls,[['workbench-nav.move-terminal']]);
+  assert.equal(motions().get('one').styles.top,90,'landing keeps preview while Navigation command is queued');
+  assert.deepEqual(motions().get('one').springs.top,TAB_MOTION.settle);
+  // The old click handler must not switch sessions after a drag release.
+  before.get('one').nodes[0].events.on_click();assert.equal(calls.length,1);
+  nav.command('move-terminal',cx);
+  view.landing=null;
+  assert.deepEqual(state.get(key('tab-order')).p,['shell','b','a','c']);
+  assert.deepEqual(ids(),['two','helper','split','one','three','other']);
+  assert.equal(motions().get('one').styles.top,90);
+  assert.equal(state.get(key('history-terminal')),'one');
+  nav.saveTerminalOrder('p',['a','shell','b','c']);assert.equal(motions().get('two').styles.top,30);
+
+  // Use scrolled group coordinates and move a split-tab block by any member.
+  view.startDrag(row('split'),press(190),cx);assert.equal(view.drag.origin.y,100);assert.equal(view.drag.grab.y,75);
+  offset=40;view.updateDrag(move(135),cx);assert.equal(view.drag.bounds.y,60);assert.equal(view.drag.left,0);
+  assert.deepEqual(view.drag.order,['b','a','c']);view.cancelDrag(cx);offset=0;
+  assert.equal(motions().get('two').styles.top,30,'cancel returns to saved slots with settle springs');
+
+  // A click opens exactly once, helpers stay non-draggable, stale/outside drops cancel.
+  calls.length=0;
+  view.startDrag(row('one'),press(),cx);view.finishDrag({...move(115),button:'left'},cx);
+  motions().get('one').nodes[0].events.on_click();assert.deepEqual(calls,[['workbench-nav.open-agent']]);
+  view.startDrag(row('helper'),press(160),cx);assert.equal(view.drag,null);
+  calls.length=0;
+  view.startDrag(row('one'),press(),cx);view.updateDrag(move(210),cx);view.finishDrag({...move(360),button:'left'},cx);
+  assert.deepEqual(calls,[]);
+  view.startDrag(row('one'),press(),cx);nav.saveTerminalOrder('p',['c','a','shell','b']);
+  view.finishDrag({...move(210),button:'left'},cx);assert.deepEqual(calls,[]);
+  view.startDrag(row('one'),press(130),cx);view.updateDrag({...move(180),pressed_button:undefined},cx);assert.equal(view.drag,null);
+  view.startDrag(row('one'),press(130),cx);testHerdr.settings.zoom=2;
+  view.finishDrag({...move(210),button:'left'},cx);assert.equal(view.drag,null);testHerdr.settings.zoom=1;
+  calls.length=0;
+  state.set(key('move-terminal-request'),{project:'p',from:'a',target:'c',after:true,order:['a','shell','b','c']});
+  nav.command('move-terminal',cx);assert.deepEqual(state.get(key('tab-order')).p,['c','a','shell','b']);
+});
+
+test('vertical TabDrag retains horizontal magnetic behavior at different zooms',()=>{
+  for(const zoom of [0.75,1,1.1,2]) {
+    const base={kind:'terminals',id:'a',project:'p',ids:['a','b','c'],widths:{a:30,b:60,c:30},gap:0,zoom,itemHeight:200};
+    const horizontal=new TabDrag({...base,position:{x:15*zoom,y:50*zoom},grab:{x:15,y:50},bounds:{x:0,y:0,width:120*zoom,height:200*zoom}});
+    const vertical=new TabDrag({...base,axis:'vertical',position:{x:50*zoom,y:15*zoom},grab:{x:50,y:15},bounds:{x:0,y:0,width:200*zoom,height:120*zoom}});
+    for(const p of [20,45,65,100,80,40,10]) {
+      horizontal.update({x:p*zoom,y:50*zoom});vertical.update({x:50*zoom,y:p*zoom});
+      assert.deepEqual(vertical.order,horizontal.order);assert.equal(vertical.left,horizontal.left);
+    }
+  }
 });

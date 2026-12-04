@@ -66,6 +66,7 @@ test('stale navigation never activates a different session', async () => {
   h.select(target);await h.refresh();meta.generation++;
   await h.navigate('a',()=>activated++);
   assert.equal(activated,0);assert.equal(navigated,0);assert.match(h.state.error,/changed/);
+  assert.equal(h.state.stale,true);await h.refresh();assert.equal(h.state.error,null);
 });
 
 test('failed refresh is retried even after its revision was observed', async () => {
@@ -117,4 +118,38 @@ test('message jump waits for terminal activation and cancels if selection change
   const second=h.navigate('a',()=>{began.resolve();return ready.promise;});
   await began.promise;assert.equal(jumps,0);
   ready.resolve(true);await second;assert.equal(jumps,1);assert.equal(h.state.selected,'a');
+});
+
+test('history view recovers its event watch and failed reads without a refresh button', async () => {
+  await import('./herdr-loader.mjs');
+  const {default:Agents}=await import('../mods/workbench-agents/main.js');
+  const timers=[],tasks=[];let watches=0,reads=0,visible=true,failRead=true;
+  const watchers=[];let latestRows=[row('a',1)],revision=1;
+  globalThis.testHerdr={state:new Map([['agent-workbench.history-terminal','t1']]),
+    terminals:[{address:'t1',labels:{'workbench.history':'a.json'}}],watchFolder:()=>{
+      if(++watches===1)throw Error('Watch temporarily unavailable');
+      const watch=deferred();watch.promise.cancel=()=>watch.resolve([]);watchers.push(watch);
+      return watch.promise;
+    }};
+  const cx={notify(){},spawn(fn){tasks.push(fn(cx));},timer:{after(ms,fn){
+    const timer={ms,fn,cancel(){this.cancelled=true;}};timers.push(timer);return timer;
+  }}};
+  const history=createHistory({request:async(_t,r)=>{
+    reads++;if(failRead)throw Error('Bridge temporarily unavailable');
+    return r.method==='describe'?{...connection,revision}:{rows:latestRows,cursor:null};
+  }});
+  const view=Object.assign(Object.create(Agents.prototype),{history,historyWatchGeneration:0,
+    rows:()=>[{address:'t1'}],isOpen:()=>visible,historyScroll:{offset:()=>({y:0}),viewport_size:()=>({height:200}),
+      content_size:()=>({height:30}),scroll_to_bottom(){},release(){}}});
+  const settle=async()=>{for(let i=0;i<10;i++)await Promise.resolve();};
+  view.syncHistory(cx);await settle();assert.equal(view.historyWatchFailed,true);assert.equal(history.state.stale,true);
+  view.syncHistory(cx);view.syncHistory(cx);assert.equal(timers.length,1);assert.equal(timers[0].ms,4000);
+  failRead=false;timers[0].fn(cx);await settle();
+  assert.equal(view.historyWatchFailed,false);assert.equal(history.state.stale,false);assert.equal(history.state.rows.length,1);
+  const before=reads;view.syncHistory(cx);await settle();assert.equal(reads,before,'healthy watch does not poll');
+  revision++;latestRows=[row('a',1),row('b',2)];
+  watchers.at(-1).resolve(['/fixture-home/.cache/herdr-history/a.json']);await settle();
+  assert.deepEqual(history.state.rows.map(r=>r.id),['a','b'],'watch notification refreshes without manual action');
+  visible=false;view.syncHistory(cx);await settle();assert.equal(view.historyWatching,false);
+  view.close();await Promise.all(tasks);
 });

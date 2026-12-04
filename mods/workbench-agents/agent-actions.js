@@ -48,7 +48,7 @@ export function createAgentActions({readMarkers, writeMarkers, findAgent, closeT
         {id:"follow-up", label:marked ? "Clear “Continue later”" : "Continue later", icon:FOLLOW_UP_ICON,
           // Capture the intended value; repeated/stale clicks must not invert it.
           run:() => setMarked(address, !marked)},
-        {id:"delete", label:"Delete", run:() => {
+        {id:"delete", label:"Close", run:() => {
           const current = findAgent(address);
           if (current) closeTerminal(current);
         }},

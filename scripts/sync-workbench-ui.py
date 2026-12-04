@@ -45,6 +45,7 @@ for mod in ['workbench-git', 'workbench-branches', 'workbench-nav', 'workbench-f
     for name in ['workspace-model.js', 'workspaces.js']:
         outputs[home / 'mods' / mod / name] = '// GENERATED from ui/' + name + '; run scripts/sync-workbench-ui.py after changes.\n' + (home / 'ui' / name).read_text()
 outputs[home/'mods/workbench-branches/history-diff.js'] = '// GENERATED from workbench-git/diff.js; run scripts/sync-workbench-ui.py.\n' + (home/'mods/workbench-git/diff.js').read_text()
+outputs[home/'mods/workbench-agents/tab-drag.js'] = '// GENERATED from workbench-nav/tab-drag.js; run scripts/sync-workbench-ui.py.\n' + (home/'mods/workbench-nav/tab-drag.js').read_text()
 outputs[home/'mods/workbench-worktrees/repository-filter.js'] = '// GENERATED from workbench-branches/repository-filter.js; run scripts/sync-workbench-ui.py.\n' + (home/'mods/workbench-branches/repository-filter.js').read_text()
 outputs[home/'mods/workbench-worktrees/git-client.js'] = '// GENERATED from workbench-branches/git-client.js; run scripts/sync-workbench-ui.py.\n' + (home/'mods/workbench-branches/git-client.js').read_text()
 for mod in ['workbench-files','workbench-worktrees']:
@@ -54,6 +55,7 @@ for name, consumers in {
     'python-helper.js': ['workbench-git', 'workbench-branches', 'workbench-worktrees'],
     'tasks.js': ['workbench-nav', 'workbench-git', 'workbench-branches', 'workbench-worktrees'],
     'context-menu.js': ['workbench-git', 'workbench-branches', 'workbench-worktrees', 'workbench-files', 'workbench-agents'],
+    'tab-motion.js': ['workbench-nav', 'workbench-agents'],
 }.items():
     for mod in consumers:
         outputs[home/'mods'/mod/name] = '// GENERATED from ui/' + name + '; run scripts/sync-workbench-ui.py.\n' + (home/'ui'/name).read_text()

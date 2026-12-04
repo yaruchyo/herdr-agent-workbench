@@ -8,6 +8,6 @@ export async function historyRequest(target, request) {
   if (response.code) throw Error(response.stderr || "History helper failed");
   let result;
   try { result = JSON.parse(response.stdout); } catch { throw Error("Invalid history response"); }
-  if (!result.ok) throw Error(result.error || "OpenCode history unavailable");
+  if (!result.ok) throw Error((result.error || "OpenCode history unavailable").replace(/Refresh history\./g,"Updating history…"));
   return result.result;
 }
