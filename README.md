@@ -40,6 +40,10 @@ Herdr's app home.
 - Use **Project** or **Commit** on the upper left rail.
 - Use **Git**, **Worktrees**, or **Terminal** on the lower left rail.
 - Toggle the Agents panel with the chat-bubbles icon on the right.
+- **Your messages** below Agents follows the selected OpenCode chat. Drag the
+  horizontal divider up/down to allocate space; Herdr remembers the sizing.
+  Each compact row shows the message on the left and its time on the right.
+  Click anywhere on the row to jump to it, hover for its text, or load earlier messages.
 - Toggle the Services panel with the icon below it. It lists local processes
   listening on TCP ports whose working folder is inside an open project, its
   worktrees or nested repositories, grouped by project. Click a row or port to
@@ -66,6 +70,39 @@ opens its diff; checkboxes stage changes. Commit uses the staged index.
 
 See [keys.json](keys.json) for the complete shortcut snippet. Herdr's theme picker
 can override the bundled dark theme.
+
+### OpenCode message history
+
+Install the local OpenCode V2 companion with:
+
+```sh
+./install.sh --with-opencode-history
+```
+
+This copies the companion to `<Herdr home>/integrations/opencode-history` and
+adds its path to your global `opencode/cli.json` plugins array. Existing settings
+are retained; the first change saves `cli.json.before-workbench-history` beside
+the configuration. OpenCode reloads the plugin while running. Use this flag
+again when updating the companion; a plain installation updates only the mods.
+
+The integration supports local Herdr terminals. History uses the TUI's own
+authenticated OpenCode client. **Exact message jumping is verified for OpenCode
+2.2.5** and uses its Timeline command; other versions keep history readable and
+show a compatibility notice until their navigation is verified. Close any
+OpenCode dialog before clicking a history entry.
+
+The bridge binds each terminal to its current chat, including session changes
+inside OpenCode. Live events refresh delivered user messages; pending prompts
+appear after delivery. Pages contain up to 50 user messages. The list follows
+new messages when already at its bottom and retains the reading position while
+browsing. Reverted history is refreshed authoritatively. An unavailable agent
+or disconnected companion shows a message with a refresh control.
+
+Runtime registration metadata and local sockets live in `~/.cache/herdr-history`;
+transcripts are fetched on demand and are not saved in Herdr shared state. The
+plugin publishes a `workbench.history` terminal label through `hc`. Disabling
+the companion removes its sockets and registration; a stale label alone cannot
+make a connection. Remove the companion's entry from `cli.json` to disable it.
 
 ## Change the UI and contribute
 
@@ -103,6 +140,10 @@ Git tests use disposable repositories and an isolated home; they do not use your
 With Herdr installed, `python3 -B tests/native_check.py` checks nine populated
 Commit states using memory-only targets. Its optional `--live <screenshot-folder>`
 opens a temporary fixture overlay, captures those states, and removes the fixture.
+`python3 -B tests/history-native.py` checks seven history descriptions. The Node
+history-view test separately invokes deferred rows to catch handler registration
+errors that an initial native check cannot catch. Exercise real scrolling,
+selection, message jumping and divider resizing in the app after installing.
 
 Services follow one direction: `workbench-agents/main.js` handles the rail,
 commands and rendering; `services.js` is the factory the view uses;

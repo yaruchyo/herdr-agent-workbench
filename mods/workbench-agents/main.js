@@ -1,13 +1,17 @@
 import { View, div, svg, image } from "gpui-kit";
-import { RADIUS, WORKSPACE } from "./geometry.js";
+import { RADIUS, WORKSPACE, CHROME } from "./geometry.js";
 import { frostedSelection } from "./selection.js";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, VirtualListScrollHandle } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, layout, theme, shared, setShared,
   run, props, nextCommand, checking, exec, window } from "herdr";
 import { agentRows, projectGroups, withProjects, closeAction, STATES, findNode } from "./model.js";
 import { createServices } from "./services.js";
 import { createAgentActions, FOLLOW_UP_ICON } from "./agent-actions.js";
 import { createContextMenu } from "./context-menu.js";
+import { createHistory } from "./history.js";
+import { historyTarget } from "./history-model.js";
+import { historyRequest, watchHistory } from "./history-client.js";
+import { historyView } from "./history-view.js";
 
 const KEY = "agent-workbench.";
 // One right-side container owns width and visibility; its stack children only
@@ -21,6 +25,11 @@ const servicesIcon = (size=20) => svg("mods/workbench-agents/services.svg").size
 export default class WorkbenchAgents extends View {
   init(input, cx) {
     this.role = (input || props() || {}).role || "panel";
+    if (this.role === "history") {
+      this.history = createHistory({request:historyRequest});
+      this.historyScroll = VirtualListScrollHandle.new();
+      this.historyWatchGeneration = 0;
+    }
     if (this.role === "services") this.services = createServices({exec});
     if (this.role === "panel") { this.menu = null; this.menuFocus = cx.focus_handle(); this.contextMenu = createContextMenu(WORKSPACE.outerInset); }
     if (this.role === "panel" || this.role === "rail") {
@@ -36,12 +45,13 @@ export default class WorkbenchAgents extends View {
       this.scan(cx);
       cx.timer.every(SCAN_MS, cx => { if (this.isOpen("services") && window()?.active !== false) this.scan(cx); });
     }
-    if (this.role !== "rail" && this.role !== "services") return;
+    if (!["rail", "services", "history"].includes(this.role)) return;
     cx.spawn(async cx => {
       for (;;) {
         const command = (await nextCommand()).split(".").pop();
         if (this.role === "rail") this.railCommand(command);
-        else this.servicesCommand(command, cx);
+        else if (this.role === "services") this.servicesCommand(command, cx);
+        else this.historyCommand(command, cx);
         cx.notify();
       }
     });
@@ -70,6 +80,15 @@ export default class WorkbenchAgents extends View {
     else if (/^open-service-\d+$/.test(command)) {
       const row = this.serviceRows()[Number(command.slice(13))-1];
       if (row) this.openService(row.urls[0], cx);
+    }
+  }
+
+  historyCommand(command, cx) {
+    if (command === "history-refresh") { this.history.state.loaded = false; this.refreshHistory(cx); }
+    else if (command === "history-older") this.refreshHistory(cx,true);
+    else if (/^history-open-\d+$/.test(command)) {
+      const row = this.history.state.rows[Number(command.slice(13))-1];
+      if (row) this.jumpHistory(row.id,cx);
     }
   }
 
@@ -108,13 +127,15 @@ export default class WorkbenchAgents extends View {
   open(row) {
     // Re-read: a displayed row can outlive its process or move to another tab.
     const current = this.rows().find(a => a.address === row.address);
-    if (!current) return;
+    if (!current) return false;
+    setShared(KEY + "history-terminal", current.address);
     if (!current.pane || shared(KEY + "git-busy")) {
       run("terminal.peek", {terminal:current.address});
-      return;
+      return true;
     }
     setShared(KEY + "open-agent-request", current.address);
     run("workbench-nav.open-agent");
+    return true;
   }
 
   newTerminal(projectId) {
@@ -234,15 +255,121 @@ export default class WorkbenchAgents extends View {
         .when(Boolean(footer), e => e.child(div().px(14).py(6).text_size(11).text_color(t.ansi1).truncate().tooltip(footer).child(footer))));
   }
 
-  close() { this.menuFocus?.release?.(); }
+  refreshHistory(cx, older = false) {
+    if (checking() || this.historyClosed) return;
+    if (this.history.state.loading) { this.historyAgain = true; return; }
+    const scroll = this.historyScroll, old = this.history.state.rows;
+    const index = Math.floor(scroll.offset().y / CHROME.historyRowHeight), anchor = old[index]?.id;
+    const bottom = !old.length || scroll.offset().y + scroll.viewport_size().height >= scroll.content_size().height - 2;
+    const epoch = this.history.state.epoch;
+    cx.spawn(async cx => {
+      const updated = await this.history.refresh(older);
+      if (this.historyClosed) return;
+      if (updated) {
+        if (!older && (bottom || epoch !== this.history.state.epoch)) scroll.scroll_to_bottom();
+        else if (anchor) {
+          const at = this.history.state.rows.findIndex(row => row.id === anchor);
+          if (at >= 0) scroll.scroll_to_item(at);
+        }
+      }
+      cx.notify();
+      if (this.historyAgain) { this.historyAgain = false; this.refreshHistory(cx); }
+    });
+  }
 
-  render() {
+  syncHistory(cx) {
+    const visible = this.isOpen("agents");
+    if (!visible) {
+      this.historyWatchGeneration++; this.historyWatch?.cancel(); this.historyWatching = false;
+      this.historyWatchFailed = false;
+      return;
+    }
+    const target = historyTarget(this.rows(), shared(KEY + "history-terminal") || focused()?.terminal, terminals());
+    if (this.history.select(target)) this.refreshHistory(cx);
+    if (this.historyWatching || this.historyWatchFailed) return;
+    this.historyWatching = true;
+    const generation = ++this.historyWatchGeneration;
+    cx.spawn(async cx => {
+      try {
+        let refresh = true;
+        while (!this.historyClosed && generation === this.historyWatchGeneration && this.isOpen("agents")) {
+          // Arm the watch before reading, so a change during the read is retained.
+          const watch = this.historyWatch = watchHistory();
+          if (refresh) this.refreshHistory(cx);
+          const paths = await watch;
+          const registration = this.history.state.target?.registration;
+          refresh = !registration || paths.some(path => path.endsWith("/" + registration) || path.endsWith("/herdr-history"));
+        }
+      } catch (error) { this.historyWatchFailed = true; }
+      finally { if (generation === this.historyWatchGeneration) this.historyWatching = false; }
+    });
+  }
+
+  jumpHistory(id, cx) {
+    cx.spawn(async cx => {
+      const navigation = this.history.navigate(id, target => this.activateHistory(target,cx));
+      cx.notify();
+      await navigation;
+      if (!this.historyClosed) cx.notify();
+    });
+  }
+
+  async activateHistory(target, cx) {
+    const current = () => !this.historyClosed && this.history.state.target?.address === target.address &&
+      this.rows().some(row => row.address === target.address);
+    if (!current()) return false;
+    // An already-visible terminal only needs keyboard focus. Reopening its tab
+    // unnecessarily re-runs layout selection and can reset OpenCode's scroll.
+    const dock = findNode(layout(), "dock-view"), dockArea = findNode(layout(), "bottom-dock");
+    const visible = focused()?.terminal === target.address &&
+      (!target.pane || focused()?.pane !== target.pane ||
+        dock?.active === "terminals" && !dock.hidden && !dockArea?.hidden);
+    if (visible) run("pane.focus", {terminal:target.address});
+    else if (!this.open(target)) return false;
+    const deadline = Date.now() + 3000;
+    let settled = 0;
+    while (current() && Date.now() < deadline) {
+      await cx.sleep(50);
+      const pending = shared(KEY + "open-agent-request") === target.address || shared(KEY + "terminal-selection");
+      if (focused()?.terminal === target.address && !pending) {
+        if (++settled === 2) return current();
+      } else settled = 0;
+    }
+    if (!current()) return false;
+    throw Error("The chat could not be focused. Click the message again.");
+  }
+
+  close() {
+    this.menuFocus?.release?.();
+    this.historyClosed = true; this.historyWatchGeneration++;
+    this.historyWatch?.cancel(); this.history?.close(); this.historyScroll?.release();
+  }
+
+  render(cx) {
+    if (this.role === "history") {
+      if (!checking()) this.syncHistory(cx);
+      if (!checking()) {
+        const s = this.history.state;
+        const context = {terminal:s.target?.address || null, session:s.connection?.sessionID || null,
+          messages:s.rows.length, loading:s.loading, error:s.error, selected:s.selected, more:Boolean(s.cursor)};
+        if (JSON.stringify(shared(KEY + "history-context")) !== JSON.stringify(context)) setShared(KEY + "history-context",context);
+      }
+      return historyView({state:this.history.state, scroll:this.historyScroll,
+        refresh:cx => { this.historyWatchFailed = false; this.history.state.loaded = false; this.refreshHistory(cx); },
+        more:cx => { if (!this.history.state.loading) this.refreshHistory(cx,true); },
+        navigate:(id,cx) => this.jumpHistory(id,cx)}, theme());
+    }
     if (this.role === "services") {
       return this.listPanel("global-services", "services-list", "service-project", "No services running in open projects",
         projectGroups(this.serviceRows()), s => this.serviceRow(s), this.openError || this.services.error);
     }
     const rows = this.rows();
     if (this.role === "rail" && !checking()) {
+      const terminal = focused()?.terminal;
+      if (terminal !== this.historyFocus) {
+        this.historyFocus = terminal;
+        if (terminal) setShared(KEY + "history-terminal", rows.some(row => row.address === terminal) ? terminal : null);
+      }
       this.actions.syncStatus(terminals().filter(t => t.state === "live"));
       const node = findNode(layout(), "agents-panel");
       const context = {open:this.isOpen("agents"), size:node?.size, agents:rows.map(({address,title,status,project,projectId,pane,tab})=>({address,title,status,project,projectId,pane,tab}))};

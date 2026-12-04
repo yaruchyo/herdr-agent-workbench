@@ -102,7 +102,9 @@ layout_fields = {
     **{name: {'gap': chrome['railGap']} for name in ['review-area','bottom-dock','workspace-shell']},
     'review-area': {'gap': chrome['railGap'], 'min': 2 * workspace['outerInset'] + 2 * chrome['panelInset'] + header_height + chrome['dockGap']},
     **{name: {'divider': {'width': chrome['regionDivider'], 'color': 'canvas', 'hover': 'muted', 'active': 'muted'}}
-       for name in ['vertical-split','work-and-agents']},
+       for name in ['vertical-split','work-and-agents','agents-view']},
+    'agents-list-view': {'min': chrome['agentsMinHeight']},
+    'agent-history-view': {'min': chrome['historyMinHeight']},
 }
 # These node declarations are inline JSON; touch only geometry-owned properties.
 for name, fields in layout_fields.items():

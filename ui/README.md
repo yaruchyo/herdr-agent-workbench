@@ -46,6 +46,13 @@ the adjacent outer insets. Their resting color is canvas and hover/drag is muted
 Headers stay dark and are part of their panel, not separate gray bars. An empty
 editor, diff or Agents list still has the same bounded panel surface.
 
+The right-side `agents-view` column splits `agents-list-view` and
+`agent-history-view` with this same native region divider. Its initial weights
+are 3:2 and native layout clicks retain the user's sizing. Canonical chrome
+tokens `agentsMinHeight` (120), `historyMinHeight` (140) and `historyRowHeight`
+(30) own its minimums and virtual-row extent. Services shares the outer sidebar
+stack's width while retaining the Agents split's sizing.
+
 The outer header paints the same dark background as its panel. Nested file-tab scroll strips
 and inactive tabs are transparent; active controls use dark frosted `selected` gray and inactive hover uses
 the subtler `hover` gray, with rounded 13 px fills. This prevents a square inner surface from concealing a header's corners,

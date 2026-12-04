@@ -20,6 +20,9 @@ if [[ ! -f "$HERDR_APP_HOME/mods/workspace-status/main.js" ]]; then
 fi
 
 python3 -B "$ROOT/scripts/sync-workbench-ui.py"
+if [[ "${1:-}" == --with-opencode-history ]]; then
+  python3 -B "$ROOT/scripts/install-opencode-history.py"
+fi
 
 # Parse the key files before building or installing anything.
 python3 -B - "$ROOT" <<'PY'

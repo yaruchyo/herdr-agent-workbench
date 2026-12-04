@@ -20,6 +20,10 @@ right. Git history and worktrees occupy the same lower dock as terminals.
   columns. Worktrees lists physical checkouts, including the original project.
 - The right rail toggles a resizable Agents panel. Rows are grouped by open
   project, with a small status indicator beside each agent.
+- Agents sits above Your messages in a native resizable column, initially 3:2.
+  Minimum heights are 120/140 px; history rows are 30 px with a truncated preview
+  and right-aligned time on the same line. The entire row jumps to its message.
+  The Services icon selects the other child of the same outer right-panel stack.
 - The shipped Herdr status bar sits at the bottom.
 
 The theme uses charcoal `canvas` (#24262a), dark content (#191a1c), muted labels,
@@ -47,6 +51,11 @@ Exact geometry lives in `ui/geometry.json`; semantic color roles are in `COLORS.
   distinct. Status changes keep the project/terminal ordering stable.
 - Agent clicks focus the existing terminal; background agents can open in peek.
   Closed projects are excluded from the workbench's Agents list.
+- Your messages follows terminal focus and OpenCode's selected session. It lists
+  delivered user messages chronologically, fetches earlier pages on demand, and
+  jumps to the exact message when clicked. The OpenCode 2.2.5 companion drives
+  the host's Timeline commands and checks captured terminal/session identities.
+  New messages follow at the bottom; browsing earlier messages keeps its anchor.
 - Right-click an agent for **Continue later** / **Clear “Continue later”** and
   **Delete**. A 13 px outline clock replaces the idle/completed status icon on
   marked rows; running and needs-input indicators take priority in the same slot.
@@ -71,11 +80,11 @@ Agents panel, and right rail. Native tab content renders terminals.
 | `workbench-branches` | Branch actions, history, graph, checkout helpers |
 | `workbench-worktrees` | Physical checkout selection and removal |
 | `workbench-pane` | Split-terminal headers |
-| `workbench-agents` | Project-grouped agent list and right rail |
+| `workbench-agents` | Project-grouped agent list, message history, Services and right rail |
 
 Navigation roles come from `props().role`: `projects`, `welcome`, `terminals`,
 `review-rail`, `dock-rail`, `terminal-empty`, and `terminal-starting`. Agents uses
-`panel` and `rail`; pane headers receive the native pane identity.
+`panel`, `rail`, `services`, and `history`; pane headers receive the native pane identity.
 
 The mods use Herdr's live spaces, panes, agents, terminals, theme, and shared
 state. Actions use `run`, `exec`, and `hc`; state uses `setShared` and mod-local
@@ -95,6 +104,18 @@ factory's `syncStatus`; unknown/missing statuses retain the marker. Legacy boole
 entries acquire their phase on the first known status. Explicit clearing or a new
 working cycle removes an entry; unused entries for ended terminals are retained.
 Delete delegates to the existing terminal-close path.
+
+History's view delegates to `createHistory` for request sequencing, pagination,
+identity checks and navigation. `history-client.js` executes the bounded Python
+socket client and watches only `~/.cache/herdr-history`. The TUI companion in
+`integrations/opencode-history` observes OpenCode's reactive route and server
+events, publishes a registration through `hc label`, and owns a private Unix
+socket. Messages use the connected client's paginated API. Registration files
+contain identities/revisions, never transcript text. Navigation is isolated in a
+version-checked adapter and uses stable message IDs to select the Timeline row.
+`install.sh --with-opencode-history` installs both halves. Native layout state
+owns divider sizes; `agent-workbench.history-terminal` follows selection and
+`agent-workbench.history-context` exposes counts/errors for diagnostics.
 
 Git and Python helpers read repositories and perform explicit Git operations.
 `file-actions.swift` builds the macOS file/clipboard/Trash helper. The standalone
