@@ -199,6 +199,14 @@ source loading, flags, targets and timeouts), and `tasks.js` bounds concurrent
 reads (callers retain error handling and stale-result checks). These modules do
 not retain a view's `cx` or own timers. Edit their canonical `ui/` sources.
 
+`context-menu.js` places right-click menus for Commit, Git branches, Worktrees,
+Project and Agents. A row's secondary press calls `open(event)` without stopping
+propagation; the panel root (`relative()`) calls `position(event, cx)` and renders
+one `layer(id, content)`. Coordinates come from the root's local position divided
+by app zoom; native Popup fits the menu inside the window. `open()` without an
+event (keyboard/command) uses the panel's outer inset. Owners keep menu content,
+captured targets, validation and dismissal; pass `null` content to hide it.
+
 `ui/selection.js` owns the shared frosted navigation finish. Call
 `frostedSelection(element, theme, height)` before adding foreground children, and only
 for selected navigation controls. It adds absolute, rounded/clipped decorative

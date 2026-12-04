@@ -8,8 +8,8 @@ names produce `name copy.ext`, `name copy 2.ext`, etc.; Rename refuses collision
 Shift-F10 opens the keyboard-selected tree item's menu. Escape/outside click
 dismisses it. Menu items use the clicked item's captured project/path.
 
-`file-actions.js` owns the native Popup, rename InputState, async dispatch and
-menu-context checks. `file-actions.swift` is a small local macOS bridge using
+`file-actions.js` owns the menu content, rename InputState, async dispatch and
+menu-context checks; the shared `context-menu.js` places it at the pointer. `file-actions.swift` is a small local macOS bridge using
 Foundation FileManager, NSPasteboard file URLs and Darwin's exclusive rename.
 It supports Finder-compatible file copying, recursive directory copying,
 symlinks, metadata, case-only rename, and Trash without Finder automation grants.

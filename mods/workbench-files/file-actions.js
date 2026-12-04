@@ -1,14 +1,15 @@
 import { div } from 'gpui-kit';
-import { v_flex, h_flex, Popup, Input, InputState } from 'gpui-base';
+import { v_flex, h_flex, Input, InputState } from 'gpui-base';
 import { appHome, exec, window, notify } from 'herdr';
-import { RADIUS } from './geometry.js';
+import { RADIUS, WORKSPACE } from './geometry.js';
+import { createContextMenu } from './context-menu.js';
 
 const basename = path => path.split('/').pop();
 const parent = path => path.slice(0, path.lastIndexOf('/')) || '/';
 
 export class FileActions {
   constructor(owner, cx) {
-    this.owner = owner; this.menu = null; this.busy = false;
+    this.owner = owner; this.menu = null; this.busy = false; this.popup = createContextMenu(WORKSPACE.outerInset);
     this.focus = cx.focus_handle();
     this.name = InputState.new();
     this.name.on('submit', (_e, cx) => this.submitRename(cx));
@@ -21,13 +22,13 @@ export class FileActions {
     return value;
   }
   valid(menu = this.menu) { return menu && this.owner.current(menu.context); }
-  show(path, directory, cx) {
+  show(path, directory, cx, event) {
     if (this.busy || this.owner.editor.batch) return;
     this.owner.editor.cancelDrag(cx, false); this.owner.editor.dismissMenu(cx, false);
     this.name.blur();
     const menu = { context: this.owner.context, relative: path, directory, index: 0,
       path: path ? `${this.owner.root}/${path}` : this.owner.root, local: !this.owner.on && window()?.platform === 'macos' };
-    this.menu = menu; this.focus.focus(); cx.notify();
+    this.menu = menu; this.popup.open(event); this.focus.focus(); cx.notify();
     if (menu.local) cx.spawn(async cx => {
       try { const info = await this.call({action:'info',path:menu.path}); if (this.menu === menu && this.valid(menu)) menu.info = info; }
       catch (error) { if (this.menu === menu) menu.error = String(error.message || error); }
@@ -163,11 +164,9 @@ export class FileActions {
       .when(Boolean(menu.error),e => e.child(div().p(6).text_color(t.ansi1).child(menu.error)))
       .when(!menu.local,e => e.child(div().p(6).text_color(t.dim).child('File operations are available for local Mac projects.')));
   }
-  wrap(path, directory, row, t) {
-    return Popup.new(`project-menu-${path || 'root'}`,row.on_mouse_down('right',(_e,cx) => {
-      cx.stop_propagation(); this.show(path,directory,cx);
-    })).w_full().flex_none().anchor('top_left')
-      .when(this.menu?.relative === path && this.valid(),e => e.content(this.panel(t)));
+  target(path, directory, row) {
+    return row.on_mouse_down('right',(event,cx) => this.show(path,directory,cx,event));
   }
+  layer(t) { return this.popup.layer('project-menu-popup', this.menu && this.valid() ? this.panel(t) : null); }
   close() { this.name.release(); this.focus.release?.(); }
 }

@@ -13,6 +13,7 @@ import {holdGitOperation,releaseGitOperation} from './git-operation.js';
 import {mapConcurrent} from './tasks.js';
 import {TransferResolution} from './transfer-resolution.js';
 import {sideBySide,unified} from './history-diff.js';
+import {createContextMenu} from './context-menu.js';
 const get=k=>shared('agent-workbench.'+k);
 const put=(k,v)=>setShared('agent-workbench.'+k,v);
 const icon=name=>svg(`mods/workbench-nav/icons/${name}.svg`).size(16).text_color(theme().muted);
@@ -24,7 +25,7 @@ export default class GitToolWindow extends View {
     this.generation=0;this.detailGeneration=0;this.diffGeneration=0;this.toggled=new Set();this.visibleRows=[];this.treeCursor=0;
     const previous=get('checkout-result');this.pendingTransfer=previous?.workspace?.transfers?.some(t=>t.state!=='complete')?previous:null;
     this.scroll=ScrollHandle.new();this.logScroll=VirtualListScrollHandle.new();this.diffScroll=VirtualListScrollHandle.new();this.diffMode='split';this.diffRows=[];this.handle=cx.focus_handle();
-    this.transferResolution=new TransferResolution();
+    this.transferResolution=new TransferResolution();this.contextMenu=createContextMenu(WORKSPACE.outerInset);
     this.repositoryFilter=new RepositoryFilter(cx,cx=>this.refresh(cx));
     this.search=InputState.new({placeholder:'Search branches…'});this.search.on('change',(_e,cx)=>{this.query=this.search.value();cx.notify();});
     this.name=InputState.new({placeholder:'Branch name'});this.name.on('change',(_e,cx)=>cx.notify());this.name.on('submit',(_e,cx)=>this.submitDialog(cx));
@@ -107,7 +108,7 @@ export default class GitToolWindow extends View {
     if(index>=0){this.logScroll.scroll_to_item(index,'center');this.selectCommit(this.history[index],cx);}
     cx.notify();
   }
-  offerBranchMenu(branch,cx){if(branch&&!get('git-busy')){this.selectedBranch=branch;this.checkoutMenu={branch,context:this.key()};cx.notify();}}
+  offerBranchMenu(branch,cx,event){if(branch&&!get('git-busy')){this.selectedBranch=branch;this.checkoutMenu={branch,context:this.key()};this.contextMenu.open(event);cx.notify();}}
   branchStars(){const saved=get('branch-stars')?.[workspaceProject()?.id];return new Set(Array.isArray(saved)?saved:[]);}
   toggleStar(branch,cx){
     const project=workspaceProject();if(!project||branch.detached)return;
@@ -276,23 +277,22 @@ export default class GitToolWindow extends View {
           const branchRow=h_flex().id('branch-row-'+row.key).h(27).flex_none().min_w(0).pl(6+(row.depth||0)*12).pr(6).gap(4).items_center().rounded(RADIUS.control)
             .bg(t.background).cursor_pointer().hover(s=>s.bg(t.hover))
             .on_click((_e,cx)=>{this.treeCursor=rowIndex;this.handle.focus();if(branch)this.browse(branch,cx);else{this.toggled.has(row.key)?this.toggled.delete(row.key):this.toggled.add(row.key);cx.notify();}})
-            .on_mouse_down('right',(_e,cx)=>{if(branch){cx.stop_propagation();this.treeCursor=rowIndex;this.handle.focus();this.offerBranchMenu(branch,cx);}})
+            .on_mouse_down('right',(event,cx)=>{if(branch){this.treeCursor=rowIndex;this.handle.focus();this.offerBranchMenu(branch,cx,event);}})
             .child(icon(branch?(row.starred?'star':'branch'):row.open?'chevronDown':'chevronRight'))
             .child(div().flex_1().min_w(0).truncate().when(isActive,e=>e.font_semibold()).child(row.label))
             .when(Boolean(branch),e=>e.child(div().max_w(160).truncate().text_size(10).text_color(t.dim).child('['+branch.members.map(m=>m.repository.name.split('/').pop()).join(', ')+']')))
             .when(dirty>0,e=>e.child(div().text_size(10).text_color(t.ansi3).child(String(dirty))))
             .tooltip(branch?[branch.name,...branch.members.map(m=>`${m.repository.name}: ${m.worktrees.map(w=>w.path).join(', ')||'not checked out'}`)].join('\n'):row.label);
-          if(!branch)return branchRow;
-          const menu=this.checkoutMenu,open=menu?.branch.key===branch.key&&menu.context===this.key();
-          return Popup.new('checkout-'+row.key,branchRow).w_full().flex_none().anchor('top_left')
-            .when(open,e=>e.content(v_flex().w(260).p(4).rounded(RADIUS.panel).bg(t.popover).border_1().border_color(t.border).shadow_lg()
-              .on_mouse_down_out((_e,cx)=>{this.checkoutMenu=null;cx.notify();})
-              .on_key_down((e,cx)=>{if(e.key==='escape'){this.checkoutMenu=null;cx.notify();}})
-              .children(branchMenuActions(branch,stars.has(branchStarKey(branch))).map(action=>div().id('branch-action-'+action.id).h(28).px(8).flex_none().flex().items_center().rounded(RADIUS.control)
-                .text_color(action.enabled&&!get('git-busy')?t.foreground:t.dim)
-                .when(action.enabled&&!get('git-busy'),e=>e.cursor_pointer().hover(s=>s.bg(t.hover)).on_click((_e,cx)=>this.menuAction(menu,action.id,cx)))
-                .child(action.label)))));
+          return branchRow;
         })));
+    const menu=this.checkoutMenu?.context===this.key()?this.checkoutMenu:null;
+    const branchMenu=menu&&v_flex().w(260).p(4).rounded(RADIUS.panel).bg(t.popover).border_1().border_color(t.border).shadow_lg()
+      .on_mouse_down_out((_e,cx)=>{this.checkoutMenu=null;cx.notify();})
+      .on_key_down((e,cx)=>{if(e.key==='escape'){this.checkoutMenu=null;cx.notify();}})
+      .children(branchMenuActions(menu.branch,stars.has(branchStarKey(menu.branch))).map(action=>div().id('branch-action-'+action.id).h(28).px(8).flex_none().flex().items_center().rounded(RADIUS.control)
+        .text_color(action.enabled&&!get('git-busy')?t.foreground:t.dim)
+        .when(action.enabled&&!get('git-busy'),e=>e.cursor_pointer().hover(s=>s.bg(t.hover)).on_click((_e,cx)=>this.menuAction(menu,action.id,cx)))
+        .child(action.label)));
     const field=(state)=>div().h(27).flex_1().min_w(60).px(6).border_1().border_color(t.input).rounded(RADIUS.control).child(Input.new(state).size_full().text_size(11));
     const history=v_flex().size_full().min_h(0).min_w(Math.max(500,this.graphColumns*14+360)).p(4).gap(4).rounded(RADIUS.panel).bg(t.background)
       .child(h_flex().h(23).flex_none().gap(6).px(4).text_size(10).text_color(t.dim).child(div().w(Math.max(42,this.graphColumns*14+12)).child('Graph'))
@@ -341,6 +341,8 @@ export default class GitToolWindow extends View {
       .child(v_resizable('git-details').flex_1().min_h(0).child(resizable_panel().size(160).size_range(60,600).child(metadata)).child(resizable_panel().size_range(60,2000).child(files)));
     const anchor=div().w(0).h(0);
     return v_flex().size_full().min_h(0).min_w(0).relative().p(WORKSPACE.outerInset).gap(4).bg(t.canvas).text_color(t.foreground).text_size(12)
+      .on_mouse_down('right',(event,cx)=>this.contextMenu.position(event,cx))
+      .child(this.contextMenu.layer('branch-menu-popup',branchMenu))
       .child(this.transferResolution.render(t).absolute().top(WORKSPACE.outerInset).left(WORKSPACE.outerInset))
       .child(Popup.new('checkout-path-popup',div().h(0).w(0)).absolute().top(WORKSPACE.outerInset).left(WORKSPACE.outerInset).anchor('top_left').when(Boolean(this.checkoutChoice),e=>e.content(v_flex().w(500).p(12).gap(6).rounded(RADIUS.panel).bg(t.popover).border_1().border_color(t.border)
         .child(div().font_semibold().child('Choose checkout · '+this.checkoutChoice.member.repository.name))

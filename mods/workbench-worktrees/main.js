@@ -85,7 +85,8 @@ export default class Worktrees extends View {
         .child(Input.new(this.search).size_full().text_size(12)))
       .child(this.filter.render(t))
       .child(button('worktrees-refresh','refresh','Refresh worktrees',cx=>{refreshRepositories();this.refresh(cx);}));
-    return workspaceFrame('workbench-worktrees',t).child(panelShell('worktrees-panel',t).child(header)
+    return workspaceFrame('workbench-worktrees',t).relative().on_mouse_down('right',(event,cx)=>this.deletion.popup.position(event,cx))
+      .child(this.deletion.layer(t)).child(panelShell('worktrees-panel',t).child(header)
       .child(div().flex_1().min_h(0).relative()
         .child(v_flex().id('worktrees-list').size_full().min_h(0).overflow_y_scroll().track_scroll(this.scroll).track_focus(this.handle).pr(12)
           .on_key_down((e,cx)=>{
@@ -105,7 +106,7 @@ export default class Worktrees extends View {
                 .child(div().flex_none().text_size(11).text_color(count?t.foreground:t.dim).child(status)))
               .child(div().pl(20).truncate().text_size(11).text_color(t.muted).child(row.members.map(m=>`${m.name} [${m.branch}]`).join(' · ')))
               .child(div().pl(20).truncate().text_size(10).text_color(t.dim).child(row.root));
-            return this.deletion.wrap(row,item,t);
+            return item.on_mouse_down('right',(event,cx)=>this.deletion.show(row,cx,event));
           }))
           .when(!rows.length,e=>e.child(div().p(12).text_color(t.dim).child(this.query?'No matching worktrees':
             !project?'Open a project':!get('repositories')?.[project.id]?'Discovering worktrees…':!this.repositories().length?'No repositories selected':'No available worktrees'))))

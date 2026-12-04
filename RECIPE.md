@@ -82,8 +82,12 @@ state. Actions use `run`, `exec`, and `hc`; state uses `setShared` and mod-local
 storage. Common UI modules are generated into each mod by
 `scripts/sync-workbench-ui.py`.
 
+Right-click menus in Commit, Git branches, Worktrees, Project and Agents open at
+the pointer through the shared `context-menu.js` factory (one popup per panel);
+keyboard-opened menus use the panel's top-left inset.
+
 Agents' `createAgentActions` factory owns follow-up markers and menu action
-definitions; the existing popup renders every item through one builder. Markers
+definitions; the panel renders every item through one builder. Markers
 use `agent-workbench.agent-follow-ups`, keyed by full terminal address, via
 `shared` / `setShared`. Each entry records `waitingForIdle` so a marker created
 during a run survives that run. The rail feeds live terminal statuses into the

@@ -1,12 +1,13 @@
 import { View, div, svg, image } from "gpui-kit";
 import { RADIUS, WORKSPACE } from "./geometry.js";
 import { frostedSelection } from "./selection.js";
-import { h_flex, v_flex, Popup } from "gpui-base";
+import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, layout, theme, shared, setShared,
   run, props, nextCommand, checking, exec, window } from "herdr";
 import { agentRows, projectGroups, withProjects, closeAction, STATES, findNode } from "./model.js";
 import { createServices } from "./services.js";
 import { createAgentActions, FOLLOW_UP_ICON } from "./agent-actions.js";
+import { createContextMenu } from "./context-menu.js";
 
 const KEY = "agent-workbench.";
 // One right-side container owns width and visibility; its stack children only
@@ -21,7 +22,7 @@ export default class WorkbenchAgents extends View {
   init(input, cx) {
     this.role = (input || props() || {}).role || "panel";
     if (this.role === "services") this.services = createServices({exec});
-    if (this.role === "panel") { this.menu = null; this.menuFocus = cx.focus_handle(); }
+    if (this.role === "panel") { this.menu = null; this.menuFocus = cx.focus_handle(); this.contextMenu = createContextMenu(WORKSPACE.outerInset); }
     if (this.role === "panel" || this.role === "rail") {
       this.actions = createAgentActions({
         readMarkers:() => shared(KEY + "agent-follow-ups"),
@@ -185,18 +186,19 @@ export default class WorkbenchAgents extends View {
       .child(item.label);
   }
 
-  // Right-click (two-finger click) on a row: the same popup pattern as Worktrees.
+  // Right-click (two-finger click) on a row; the panel root places the menu.
   withMenu(a, element) {
-    const t = theme();
-    const showMenu = (_e, cx) => { cx.stop_propagation(); this.menu = a.address; this.menuFocus.focus(); cx.notify(); };
-    const dismiss = cx => { if (this.menu) { this.menu = null; cx.notify(); } };
-    const panel = v_flex().w(240).p(6).rounded(RADIUS.panel).bg(t.popover).border_1().border_color(t.border).shadow_lg()
+    return element.on_mouse_down("right", (event, cx) => { this.menu = a.address; this.contextMenu.open(event); this.menuFocus.focus(); cx.notify(); });
+  }
+
+  agentMenu(a) {
+    if (!a) return null;
+    const t = theme(), dismiss = cx => { if (this.menu) { this.menu = null; cx.notify(); } };
+    return v_flex().w(240).p(6).rounded(RADIUS.panel).bg(t.popover).border_1().border_color(t.border).shadow_lg()
       .text_size(12).track_focus(this.menuFocus)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_mouse_down_out((_e, cx) => dismiss(cx))
       .on_key_down((e, cx) => { if (e.key === "escape") { cx.stop_propagation(); dismiss(cx); } })
       .children(this.actions.itemsFor(a).map(item => this.menuItem(a, item, t)));
-    return Popup.new(`agent-menu-${a.address}`, element.on_mouse_down("right", showMenu))
-      .w_full().flex_none().anchor("top_left").when(this.menu === a.address, e => e.content(panel));
   }
 
   serviceRow(s) {
@@ -251,6 +253,8 @@ export default class WorkbenchAgents extends View {
     // A menu whose terminal has gone is dropped rather than retargeted.
     if (this.menu && !rows.some(a => a.address === this.menu)) this.menu = null;
     return this.listPanel("global-agents", "agents-list", "agent-project", "No open projects", groups, a => this.withMenu(a, this.row(a)), null,
-      group => this.iconButton(`new-terminal-${group.id}`, "+", `New terminal in ${group.name}`, () => this.newTerminal(group.id)));
+      group => this.iconButton(`new-terminal-${group.id}`, "+", `New terminal in ${group.name}`, () => this.newTerminal(group.id)))
+      .relative().on_mouse_down("right", (event, cx) => this.contextMenu.position(event, cx))
+      .child(this.contextMenu.layer("agent-menu-popup", this.agentMenu(rows.find(a => a.address === this.menu))));
   }
 }

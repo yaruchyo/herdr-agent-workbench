@@ -53,6 +53,7 @@ for name, consumers in {
     'git-operation.js': ['workbench-git', 'workbench-branches', 'workbench-worktrees'],
     'python-helper.js': ['workbench-git', 'workbench-branches', 'workbench-worktrees'],
     'tasks.js': ['workbench-nav', 'workbench-git', 'workbench-branches', 'workbench-worktrees'],
+    'context-menu.js': ['workbench-git', 'workbench-branches', 'workbench-worktrees', 'workbench-files', 'workbench-agents'],
 }.items():
     for mod in consumers:
         outputs[home/'mods'/mod/name] = '// GENERATED from ui/' + name + '; run scripts/sync-workbench-ui.py.\n' + (home/'ui'/name).read_text()

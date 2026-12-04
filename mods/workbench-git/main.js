@@ -4,7 +4,7 @@
 // that tab, or brings it back. The octo-git layout gives it the terminals' spot
 // instead, with a button beside the tab bar.
 import { View, div, svg, image } from "gpui-kit";
-import { RADIUS } from "./geometry.js";
+import { RADIUS, WORKSPACE } from "./geometry.js";
 import { frostedSelection } from "./selection.js";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Scrollbar, ScrollHandle, v_virtual_list, VirtualListScrollHandle, Popup } from "gpui-base";
 import { spaces, panes, focused, exec, run, readTextFile, watchFolder, theme, settings, props, closeOverlay, shared, setShared, layout, nextCommand, checking, window } from "herdr";
@@ -23,6 +23,7 @@ import {holdGitOperation,releaseGitOperation} from './git-operation.js';
 import {commitMessage,MESSAGE_SIZE} from './commit-message.js';
 import {changeEdits} from './change-edits.js';
 import {reviewComments} from './review-comments.js';
+import {createContextMenu} from './context-menu.js';
 
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie):
 // the folder watch would see it, and every refresh would start the next one.
@@ -161,7 +162,7 @@ export default class GitUi extends View {
     this.treeFocus = cx.focus_handle();
     this.treeCursor = 0;
     this.diffFocus=cx.focus_handle();this.highlighted=new Set();this.details=new Map();this.detailRequest=0;
-    this.histories=new Map();this.stagedView=false;this.editMenu=null;this.rollbackDialog=null;
+    this.histories=new Map();this.stagedView=false;this.editMenu=null;this.rollbackDialog=null;this.contextMenu=createContextMenu(WORKSPACE.outerInset);
     this.stagingQueue=null;
     // "split" or "unified"; the items the list last drew, top to bottom; whether
     // the file panel (tree and commit box) shows.
@@ -787,7 +788,8 @@ export default class GitUi extends View {
   changeMenu(item,cx,event) {
     const detail=this.details.get(this.selected),history=this.history();
     const blockToken=detail?.token;
-    this.editMenu={root:this.root,on:this.on,path:this.selected,position:event?.position,zoom:Number(settings().zoom)||1,items:[
+    this.contextMenu.open(event);
+    this.editMenu={root:this.root,on:this.on,path:this.selected,zoom:Number(settings().zoom)||1,items:[
       ...(item?.block!=null&&!this.stagedView?[{label:"Revert this change",run:cx=>{
         if(blockToken===this.details.get(item.path)?.token)this.revertBlock(item,cx);
         else {this.note="The diff changed while the menu was open. Review the block again.";cx.notify();}
@@ -807,16 +809,6 @@ export default class GitUi extends View {
       ]:[]),
       {label:this.layout==="split"?"Unified view":"Side-by-side view",run:cx=>this.setLayout(this.layout==="split"?"unified":"split",cx)}
     ]};cx.notify();
-  }
-
-  positionChangeMenu(event,cx) {
-    const menu=this.editMenu,point=event.local_position;
-    if(!menu?.position||!point||menu.position.x!==event.position.x||menu.position.y!==event.position.y)return;
-    // The secondary press bubbles from a file/diff row to this view. Its
-    // local coordinates already exclude the window's position on any monitor.
-    // Popup styles use unzoomed pixels; native Popup handles window-edge fitting.
-    menu.point={x:point.x/menu.zoom,y:point.y/menu.zoom};
-    cx.stop_propagation();cx.notify();
   }
 
   copyLines(cx) {
@@ -853,30 +845,35 @@ export default class GitUi extends View {
     if(cell)this.lineDrag={x,y,side,start:cell.number,moved:false};
   }
 
+  actionFrame(width,t) {
+    return v_flex().w(width).p(12).gap(8).rounded(RADIUS.panel).bg(t.popover).border_1().border_color(t.border).shadow_lg()
+      .on_mouse_down("left",(_e,cx)=>cx.stop_propagation())
+      .on_mouse_down("right",(_e,cx)=>cx.stop_propagation())
+      .on_mouse_down_out((_e,cx)=>{this.editMenu=null;this.rollbackDialog=null;cx.notify();});
+  }
+
   editLayer(t) {
-    const dialog=this.rollbackDialog,menu=this.editMenu;
-    const atPointer=Boolean(menu&&!dialog),point=menu?.point;
-    const anchor=div().id("change-action-anchor").h(0).when(atPointer,e=>e.w(0)).when(!atPointer,e=>e.w_full());
-    return Popup.new("change-action-popup",anchor).anchor("top_left")
-      .when(atPointer,e=>e.absolute().left(point?.x||0).top(point?.y||0).w(0).h(0))
-      .when(Boolean(dialog||(menu&&point)),e=>e.content(
-      v_flex().w(dialog?440:260).p(12).gap(8).rounded(RADIUS.panel).bg(t.popover).border_1().border_color(t.border).shadow_lg()
-        .on_mouse_down("left",(_e,cx)=>cx.stop_propagation())
-        .on_mouse_down("right",(_e,cx)=>cx.stop_propagation())
-        .on_mouse_down_out((_e,cx)=>{this.editMenu=null;this.rollbackDialog=null;cx.notify();})
-        .when(Boolean(dialog),e=>e.child(div().font_semibold().child("Rollback selected files"))
-          .child(div().text_size(12).text_color(t.muted).child("Restore tracked files and their staged content to the last commit. Added files remain on disk as unversioned files."))
-           .child(v_flex().id("rollback-paths").max_h(180).overflow_y_scrollbar().children(dialog.paths.map(path=>div().py(2).text_size(12).truncate().child(this.workspace?.file(path)?.rawPath||path))))
-          .child(h_flex().gap(8)
-            .child(this.button("rollback-cancel","Cancel","plain",true,cx=>{this.rollbackDialog=null;cx.notify();},t))
-            .child(this.button("rollback-confirm",dialog.loading?"Loading…":"Rollback","solid",!dialog.loading&&!this.busy,cx=>{
-              if(dialog.root===this.root&&dialog.on===this.on)this.performEdit({action:"rollback",files:dialog.files},"Selected files rolled back",cx);
-            },t))))
-        .when(Boolean(menu),e=>e.children(menu.items.map((item,i)=>div().id(`change-menu-${i}`).h(27).px(8).rounded(RADIUS.control).flex().items_center().text_size(12)
-          .text_color(item.enabled===false?t.dim:t.foreground)
-          .when(item.enabled!==false,e=>e.cursor_pointer().hover(s=>s.bg(t.hover)).on_click((_e,cx)=>{
-            this.editMenu=null;if(menu.root===this.root&&menu.on===this.on&&menu.path===this.selected)item.run(cx);cx.notify();
-          })).child(item.label))))));
+    const dialog=this.rollbackDialog;
+    return Popup.new("change-action-popup",div().id("change-action-anchor").h(0).w_full()).anchor("top_left")
+      .when(Boolean(dialog),e=>e.content(this.actionFrame(440,t)
+        .child(div().font_semibold().child("Rollback selected files"))
+        .child(div().text_size(12).text_color(t.muted).child("Restore tracked files and their staged content to the last commit. Added files remain on disk as unversioned files."))
+        .child(v_flex().id("rollback-paths").max_h(180).overflow_y_scrollbar().children(dialog.paths.map(path=>div().py(2).text_size(12).truncate().child(this.workspace?.file(path)?.rawPath||path))))
+        .child(h_flex().gap(8)
+          .child(this.button("rollback-cancel","Cancel","plain",true,cx=>{this.rollbackDialog=null;cx.notify();},t))
+          .child(this.button("rollback-confirm",dialog.loading?"Loading…":"Rollback","solid",!dialog.loading&&!this.busy,cx=>{
+            if(dialog.root===this.root&&dialog.on===this.on)this.performEdit({action:"rollback",files:dialog.files},"Selected files rolled back",cx);
+          },t)))));
+  }
+
+  changeMenuLayer(t) {
+    const menu=!this.rollbackDialog&&this.editMenu;
+    return this.contextMenu.layer("change-menu-popup",menu&&this.actionFrame(260,t)
+      .children(menu.items.map((item,i)=>div().id(`change-menu-${i}`).h(27).px(8).rounded(RADIUS.control).flex().items_center().text_size(12)
+        .text_color(item.enabled===false?t.dim:t.foreground)
+        .when(item.enabled!==false,e=>e.cursor_pointer().hover(s=>s.bg(t.hover)).on_click((_e,cx)=>{
+          this.editMenu=null;if(menu.root===this.root&&menu.on===this.on&&menu.path===this.selected)item.run(cx);cx.notify();
+        })).child(item.label))));
   }
 
   editorKey(e,cx) {
@@ -1437,7 +1434,7 @@ export default class GitUi extends View {
 
     const bar = this.branches.bar(t);
     return workspaceFrame("octo-git", t).relative().overflow_hidden()
-      .on_mouse_down("right",(event,cx)=>this.positionChangeMenu(event,cx))
+      .on_mouse_down("right",(event,cx)=>this.contextMenu.position(event,cx))
       .on_key_down((e,cx)=>this.editorKey(e,cx))
       .on_window_mouse_move((e,cx)=>this.moveMessageResize(e,cx))
       .on_window_mouse_up("left",(e,cx)=>this.finishMessageResize(e,cx))
@@ -1453,6 +1450,7 @@ export default class GitUi extends View {
       })
       .child(this.branches.layer(t, this.size))
       .child(this.editLayer(t))
+      .child(this.changeMenuLayer(t))
       .when(!compact&&Boolean(bar), (e) => e.child(bar))
       .when(this.panel, (e) => e.child(workspaceColumns(left(), right)))
       .when(!this.panel, (e) => e.child(div().flex_1().min_h(0).child(right)))

@@ -1,9 +1,10 @@
 import {div} from 'gpui-kit';
-import {v_flex,h_flex,Popup} from 'gpui-base';
+import {v_flex,h_flex} from 'gpui-base';
 import {readTextFile,appHome,shared,setShared,terminals,panes} from 'herdr';
 import {runPythonHelper} from './python-helper.js';
 import {holdGitOperation,releaseGitOperation} from './git-operation.js';
-import {RADIUS} from './geometry.js';
+import {RADIUS,WORKSPACE} from './geometry.js';
+import {createContextMenu} from './context-menu.js';
 import {workspaceProject,allCheckoutWorkspaces,removeWorkspaceCheckouts} from './workspaces.js';
 import {prepareWorktreeEditors,finishWorktreeEditors} from './worktree-editors.js';
 import {refreshRepositories} from './repositories.js';
@@ -12,14 +13,14 @@ const get=k=>shared('agent-workbench.'+k),put=(k,v)=>setShared('agent-workbench.
 const signature=row=>JSON.stringify(row?.members.map(m=>[m.repository,m.cwd,m.branch]));
 const inside=(file,path)=>file===path||file?.startsWith(path+'/');
 export class WorktreeDeletion {
-  constructor(owner,cx){this.owner=owner;this.focus=cx.focus_handle();this.prepared=[];}
+  constructor(owner,cx){this.owner=owner;this.focus=cx.focus_handle();this.prepared=[];this.popup=createContextMenu(WORKSPACE.outerInset);}
   target(row){return allCheckoutWorkspaces().find(w=>w.id===row.id);}
   valid(menu=this.menu){return menu&&workspaceProject()?.id===menu.project.id&&this.owner.key()===menu.context&&signature(this.target(menu.row))===signature(menu.row);}
-  show(row,cx){
+  show(row,cx,event){
     if(this.busy||get('git-busy'))return;
     this.dismiss(cx);
     const target=this.target(row);if(!target)return;
-    this.menu={row:target,project:workspaceProject(),context:this.owner.key()};
+    this.menu={row:target,project:workspaceProject(),context:this.owner.key()};this.popup.open(event);
     this.focus.focus();cx.notify();
   }
   enabled(menu=this.menu){return this.valid(menu)&&!menu.row.primary&&!menu.row.members.some(m=>m.general)&&!get('git-busy');}
@@ -100,9 +101,6 @@ export class WorktreeDeletion {
         .when(Boolean(menu.error&&!menu.plan),e=>e.child(button('delete-worktree-retry','Review again',cx=>this.ask(cx),!this.busy)))
         .child(button('delete-worktree-confirm',this.busy?'Working…':'Delete Worktree',cx=>this.confirm(cx),!this.busy&&Boolean(menu.plan)&&(!dirty||menu.discard))));
   }
-  wrap(row,element,t){
-    return Popup.new('delete-menu-'+row.id,element.on_mouse_down('right',(_e,cx)=>{cx.stop_propagation();this.show(row,cx);}))
-      .w_full().flex_none().anchor('top_left').when(this.menu?.row.id===row.id&&this.valid(),e=>e.content(this.panel(t)));
-  }
+  layer(t){return this.popup.layer('worktree-menu-popup',this.menu&&this.valid()?this.panel(t):null);}
   close(cx){if(!this.busy)this.dismiss(cx);this.focus.release?.();}
 }

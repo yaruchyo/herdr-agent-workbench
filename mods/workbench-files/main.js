@@ -383,7 +383,7 @@ export default class Files extends View {
         .child(entry.dir ? svg(`mods/workbench-nav/icons/${open ? "chevronDown" : "chevronRight"}.svg`).size(16).flex_none().text_color(t.dim) : div().w(16).flex_none())
         .child(svg(`mods/workbench-nav/icons/${entry.dir ? "folder" : "file"}.svg`).size(16).flex_none().text_color(t.muted))
         .child(div().flex_1().min_w(0).truncate().child(entry.name));
-      out.push(this.actions ? this.actions.wrap(path,entry.dir,row,t) : row);
+      out.push(this.actions ? this.actions.target(path,entry.dir,row) : row);
       if (entry.dir && open) this.rows(path, depth + 1, out, t);
     }
     return out;
@@ -414,7 +414,7 @@ export default class Files extends View {
         .child(div().id("project-collapse").size(24).flex_none().flex().items_center().justify_center().rounded(RADIUS.control).tooltip("Collapse All").cursor_pointer().hover(e=>e.bg(t.hover))
           .on_click((_e,cx)=>{this.folders.clear();if(this.context)this.context.treeRevision=(this.context.treeRevision||0)+1;cx.notify();}).child(svg("mods/workbench-nav/icons/collapseAll.svg").size(16).text_color(t.muted)));
     const tree = panelShell("project-tree-panel", t)
-      .child(this.actions ? this.actions.wrap('',true,header,t) : header)
+      .child(this.actions ? this.actions.target('',true,header) : header)
        .when(!this.reviewCompact,e=>e.child(v_flex().id("workbench-files-tree").flex_1().min_h(0).rounded(RADIUS.panel).overflow_y_scrollbar().p(6).track_focus(this.treeFocus).track_scroll(this.treeScroll)
          .on_key_down((e,cx)=>{
            if(e.key==='f10'&&e.modifiers?.shift){this.actions?.showSelected(cx);cx.stop_propagation();return;}
@@ -428,6 +428,7 @@ export default class Files extends View {
     if(!this.reviewCompact)this.cursor = cursorIndex >= 0 ? cursorIndex : Math.max(0, Math.min(this.cursor, this.visibleRows.length - 1));
     return workspaceFrame("workbench-files", t).overflow_hidden().relative()
       .track_focus(this.editor.dragHandle)
+      .when(Boolean(this.actions),e=>e.on_mouse_down("right",(event,cx)=>this.actions.popup.position(event,cx)).child(this.actions.layer(t)))
       .on_key_down((event,cx)=>{if(event.key==="escape"&&this.editor.drag){cx.stop_propagation();this.editor.cancelDrag(cx);}})
       .on_window_mouse_move((event,cx)=>this.editor.updateDrag(event,cx))
       .on_window_mouse_up("left",(event,cx)=>this.editor.finishDrag(event,cx))
