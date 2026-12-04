@@ -49,7 +49,8 @@ def scan(repo,limit=300):
     commits=[]
     if tips:
         fmt='%H%x00%P%x00%ct%x00%an%x00%ae%x00%aI%x00%cI%x00%s'
-        output=git(root,'log','--topo-order','-n',str(limit),'--format='+fmt,'-z',*tips,'--')
+        output=git(root,'log','--topo-order','-n',str(limit),'--format='+fmt,'-z','--stdin','--',
+                   data=('\n'.join(tips)+'\n').encode())
         parts=output.split(b'\0');i=0
         while i+7<len(parts):
             h,parents,timestamp,name,email,date,commit_date,subject=parts[i:i+8];i+=8

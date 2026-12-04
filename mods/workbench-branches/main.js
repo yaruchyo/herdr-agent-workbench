@@ -1,6 +1,6 @@
 import {View,div,svg,PathBuilder} from 'gpui-kit';
 import {h_flex,v_flex,h_resizable,v_resizable,resizable_panel,InputState,Input,ScrollHandle,Popup,v_virtual_list,VirtualListScrollHandle,Scrollbar} from 'gpui-base';
-import {shared,setShared,exec,run,theme,settings,checking,nextCommand,window} from 'herdr';
+import {shared,setShared,exec,run,theme,settings,checking,nextCommand,window,layout} from 'herdr';
 import {RADIUS,WORKSPACE} from './geometry.js';
 import {RepositoryFilter} from './repository-filter.js';
 import {refreshRepositories} from './repositories.js';
@@ -17,22 +17,23 @@ import {createContextMenu} from './context-menu.js';
 const get=k=>shared('agent-workbench.'+k);
 const put=(k,v)=>setShared('agent-workbench.'+k,v);
 const icon=name=>svg(`mods/workbench-nav/icons/${name}.svg`).size(16).text_color(theme().muted);
+const BRANCH_PAGE=150;
 
 export default class GitToolWindow extends View {
   get busy(){return Boolean(this.operation);}
   init(_props,cx){
     this.scans=[];this.history=[];this.groups=[];this.commitFiles=[];this.graphColumns=1;this.limit=300;this.query='';this.detail=null;
-    this.generation=0;this.detailGeneration=0;this.diffGeneration=0;this.toggled=new Set();this.visibleRows=[];this.treeCursor=0;
+    this.generation=0;this.detailGeneration=0;this.diffGeneration=0;this.toggled=new Set();this.visibleRows=[];this.treeCursor=0;this.branchPage=0;
     const previous=get('checkout-result');this.pendingTransfer=previous?.workspace?.transfers?.some(t=>t.state!=='complete')?previous:null;
     this.scroll=ScrollHandle.new();this.logScroll=VirtualListScrollHandle.new();this.diffScroll=VirtualListScrollHandle.new();this.diffMode='split';this.diffRows=[];this.handle=cx.focus_handle();
     this.transferResolution=new TransferResolution();this.contextMenu=createContextMenu(WORKSPACE.outerInset);
     this.repositoryFilter=new RepositoryFilter(cx,cx=>this.refresh(cx));
-    this.search=InputState.new({placeholder:'Search branches…'});this.search.on('change',(_e,cx)=>{this.query=this.search.value();cx.notify();});
+    this.search=InputState.new({placeholder:'Search branches…'});this.search.on('change',(_e,cx)=>{this.query=this.search.value();this.branchPage=0;this.treeCursor=0;this.scroll.scroll_to_item(0);cx.notify();});
     this.name=InputState.new({placeholder:'Branch name'});this.name.on('change',(_e,cx)=>cx.notify());this.name.on('submit',(_e,cx)=>this.submitDialog(cx));
     this.remote=InputState.new({placeholder:'Remote name, e.g. origin'});this.remote.on('submit',(_e,cx)=>this.submitDialog(cx));
     if(checking())return;
-    this.refresh(cx);
-    cx.timer.every(1000,cx=>{if(window()?.active!==false&&(this.context!==this.key()||get('refresh')!==this.revision||get('dock')==='branches'&&Date.now()-(this.loadedAt||0)>15000))this.refresh(cx);});
+    this.refreshIfDue(cx);
+    cx.timer.every(1000,cx=>this.refreshIfDue(cx));
     cx.spawn(async cx=>{for(;;){const cmd=(await nextCommand()).split('.').pop();
       if(cmd==='refresh'){refreshRepositories();this.refresh(cx);}
       else if(cmd==='filter')this.repositoryFilter.toggle(cx);
@@ -45,6 +46,21 @@ export default class GitToolWindow extends View {
     }});
   }
   key(){const p=workspaceProject();return JSON.stringify([p?.id,p?.on,visibleRepositories(p,get('repositories'),get('git-filters')).map(r=>[r.id,r.root])]);}
+  visible(){
+    if(get('dock')!=='branches')return false;
+    const shown=node=>Boolean(node&&!node.hidden&&(node.id==='branches'||(node.children||[])
+      .some(child=>(node.type!=='stack'||child.id===(node.active||node.children[0]?.id))&&shown(child))));
+    return shown(layout());
+  }
+  refreshIfDue(cx){
+    // Invalidate a departed project even while this retained panel is hidden.
+    if(this.project!==get('project')){this.refresh(cx);return;}
+    if(window()?.active===false||!this.visible())return;
+    // A cancelled/failed native task may not run its JS finally block.
+    if(this.loading&&this.scanTask?.is_done()){this.loading=false;this.again=true;}
+    const context=this.key();
+    if(context!==this.context||get('refresh')!==this.revision||!this.loading&&(this.again||Date.now()-(this.loadedAt||0)>15000))this.refresh(cx,context);
+  }
   begin(){if(get('git-busy'))return false;this.operation=holdGitOperation('branches');return true;}
   end(){releaseGitOperation(this.operation);this.operation=null;}
   columnWidths(){
@@ -65,42 +81,61 @@ export default class GitToolWindow extends View {
     const revision=Number.isSafeInteger(old?.revision)&&old.revision>=0?old.revision+1:1;
     put('git-column-widths',{left,right,revision});
   }
-  refresh(cx){
+  refresh(cx,context=this.key()){
     // Clear the previous project's view before waiting for any running scan or Git operation.
-    const context=this.key();
-    if(context!==this.context){this.context=context;this.history=[];this.scans=[];this.groups=[];this.selectedBranch=null;this.checkoutMenu=null;this.checkoutChoice=null;this.dialog=null;this.actionError=null;this.error=null;this.detail=null;this.selectedCommit=null;this.commitFiles=[];this.diffText=null;this.diffRows=[];this.detailGeneration++;this.diffGeneration++;}
-    if(this.loading||get('git-busy')){this.again=true;return;}
+    this.project=get('project');
+    if(context!==this.context){this.generation++;this.context=context;this.loadedAt=0;this.branchPage=0;this.treeCursor=0;this.visibleRows=[];this.history=[];this.scans=[];this.groups=[];this.selectedBranch=null;this.checkoutMenu=null;this.checkoutChoice=null;this.dialog=null;this.actionError=null;this.error=null;this.detail=null;this.detailError=null;this.detailLoading=false;this.selectedCommit=null;this.commitFiles=[];this.diffText=null;this.diffRows=[];this.detailGeneration++;this.diffGeneration++;}
+    if(this.loading||get('git-busy')||!this.visible()){this.again=true;return;}
     const p=workspaceProject(),generation=++this.generation;
     const repositories=visibleRepositories(p,get('repositories'),get('git-filters'));
     this.loading=true;this.again=false;this.revision=get('refresh');
-    cx.spawn(async cx=>{try{
-      const scans=[],errors=[];
+    put('branches-context',{project:p?.id,phase:'loading',repositories:repositories.length,branches:this.groups.length,commits:this.history.length,errors:null});
+    const current=()=>generation===this.generation&&context===this.key();
+    try{this.scanTask=cx.spawn(async cx=>{try{
+      await cx.sleep(0); // Leave the render/initialization turn before processing scan data.
+      const scans=[],errors=[];let paused=false;
       if(p&&this.recoveredProject!==p.id){this.recoveredProject=p.id;
-        try{const recovery=await workspaceOperation({action:'recover',root:p.root},p.on);if(recovery.pending?.length&&context===this.key()){this.pendingTransfer={project:p.id,workspace:recovery.pending[0]};put('checkout-result',this.pendingTransfer);}}
+        try{const recovery=await workspaceOperation({action:'recover',root:p.root},p.on);if(recovery.pending?.length&&current()){this.pendingTransfer={project:p.id,workspace:recovery.pending[0]};put('checkout-result',this.pendingTransfer);}}
         catch(error){errors.push('Transfer recovery: '+String(error.message||error));}}
       await mapConcurrent(repositories,3,async repo=>{
+         if(!current())return;
+         if(!this.visible()){paused=true;return;}
          try{scans.push(await gitData({action:'scan',repository:repo,limit:this.limit},p.on));}
         catch(error){errors.push(`${repo.name}: ${error.message||error}`);}});
-      if(generation!==this.generation||context!==this.key())return;
-      this.scans=scans;this.groups=branchGroups(scans);this.error=errors.join('\n')||null;
+      if(!current())return;
+      if(paused||!this.visible()){this.again=true;return;}
+      await cx.sleep(0);
+      if(!current())return;
+      const groups=branchGroups(scans);
+      await cx.sleep(0);
+      if(!current())return;
+      this.scans=scans;this.groups=groups;this.error=errors.join('\n')||null;
+      put('branches-context',{project:p?.id,phase:'graph',repositories:scans.length,branches:groups.length,commits:0,errors:this.error});
       const inventory=get('repositories')||{},scan=inventory[p?.id];
-      if(scan&&!get('git-busy')){const next={...scan,repositories:scan.repositories.map(r=>{const found=scans.find(s=>s.repository.id===r.id);return found?{...r,refs:found.refs,worktrees:found.worktrees}:r;})};
+      if(scan&&!get('git-busy')){const next={...scan,repositories:scan.repositories.map(r=>{const found=scans.find(s=>s.repository.id===r.id);return found?{...r,refs:found.refs.filter(ref=>ref.kind==='local'),worktrees:found.worktrees}:r;})};
         if(JSON.stringify(next)!==JSON.stringify(scan))put('repositories',{...inventory,[p.id]:next});}
-      await this.buildGraph(this.generation,context,cx);
-    }catch(error){if(generation===this.generation)this.error=String(error.message||error);}
-      finally{this.loading=false;this.loadedAt=Date.now();cx.notify();if(this.again||context!==this.key())this.refresh(cx);}});
+      await this.buildGraph(generation,context,cx);
+    }catch(error){if(current()){this.error=String(error.message||error);put('branches-context',{project:p?.id,phase:'error',errors:this.error});}}
+      finally{this.loading=false;this.loadedAt=Date.now();cx.notify();if(this.visible()&&(this.again||!current()))this.refresh(cx);}});
+    }catch(error){this.loading=false;this.loadedAt=Date.now();this.error=String(error.message||error);}
   }
   async buildGraph(generation,context,cx){
-    const rows=joinHistories(this.scans),request=graphRequest(this.scans,rows);
+    await cx.sleep(0);
+    if(generation!==this.generation||context!==this.key())return;
+    const rows=joinHistories(this.scans);
+    await cx.sleep(0);
+    if(generation!==this.generation||context!==this.key())return;
+    const request=graphRequest(this.scans,rows);
     // Layout runs locally even for remote repositories: graph data is portable.
     const cacheKey=JSON.stringify(request);
     const graph=this.graphCache?.key===cacheKey?this.graphCache.value:await gitData({action:'layout',...request});
     this.graphCache={key:cacheKey,value:graph};
     if(generation!==this.generation||context!==this.key())return;
-    const byId=new Map(rows.map(c=>[c.key,c]));this.history=graph.rows.map(row=>({...byId.get(row.id),elements:row.elements}));this.graphColumns=graph.width;
-    put('branches-context',{engine:graph.engine,repositories:this.scans.length,branches:this.groups.length,commits:this.history.length,errors:this.error});cx.notify();
+    this.history=graph.rows.map(row=>({...rows[Number(row.id)],elements:row.elements}));this.graphColumns=graph.width;
+    put('branches-context',{project:workspaceProject()?.id,phase:'ready',engine:graph.engine,repositories:this.scans.length,branches:this.groups.length,commits:this.history.length,errors:this.error});cx.notify();
   }
   browse(branch,cx){
+    if(this.context!==this.key()||!this.groups.includes(branch))return;
     this.checkoutMenu=null;
     this.selectedBranch=branch;
     const heads=new Set(branch.members.map(m=>commitId(m.repository.id,m.ref.hash)));
@@ -108,19 +143,17 @@ export default class GitToolWindow extends View {
     if(index>=0){this.logScroll.scroll_to_item(index,'center');this.selectCommit(this.history[index],cx);}
     cx.notify();
   }
-  offerBranchMenu(branch,cx,event){if(branch&&!get('git-busy')){this.selectedBranch=branch;this.checkoutMenu={branch,context:this.key()};this.contextMenu.open(event);cx.notify();}}
+  offerBranchMenu(branch,cx,event){if(branch&&this.context===this.key()&&this.groups.includes(branch)&&!get('git-busy')){this.selectedBranch=branch;this.checkoutMenu={branch,context:this.context};this.contextMenu.open(event);cx.notify();}}
   branchStars(){const saved=get('branch-stars')?.[workspaceProject()?.id];return new Set(Array.isArray(saved)?saved:[]);}
   toggleStar(branch,cx){
     const project=workspaceProject();if(!project||branch.detached)return;
     const all=get('branch-stars')||{},stars=this.branchStars(),key=branchStarKey(branch);
     stars.has(key)?stars.delete(key):stars.add(key);put('branch-stars',{...all,[project.id]:[...stars]});
-    const refs={local:this.groups.filter(b=>b.kind==='local'),remote:this.groups.filter(b=>b.kind==='remote')};
-    this.visibleRows=menuRows({refs,query:this.query,toggled:this.toggled,stars});
-    this.treeCursor=Math.max(0,this.visibleRows.findIndex(r=>r.ref?.key===branch.key));cx.notify();
+    this.branchPage=0;this.treeCursor=0;this.prepareBranchRows(cx,stars);cx.notify();
   }
   menuAction(menu,action,cx){
     this.checkoutMenu=null;
-    if(menu.context!==this.key()||get('git-busy')||!branchMenuActions(menu.branch).some(a=>a.id===action&&a.enabled)){cx.notify();return;}
+    if(menu.context!==this.key()||!this.groups.includes(menu.branch)||get('git-busy')||!branchMenuActions(menu.branch).some(a=>a.id===action&&a.enabled)){cx.notify();return;}
     if(action==='star')this.toggleStar(menu.branch,cx);
     else if(action==='checkout')this.checkout(menu.branch,cx);
     else if(action==='create')this.askCreate(cx,menu.branch);
@@ -135,14 +168,34 @@ export default class GitToolWindow extends View {
   }
   treeKey(e,cx){
     const rows=this.visibleRows;if(!rows.length)return;
-    if(e.key==='up'||e.key==='down'){this.treeCursor=Math.max(0,Math.min(rows.length-1,this.treeCursor+(e.key==='down'?1:-1)));this.scroll.scroll_to_item(this.treeCursor);cx.stop_propagation();cx.notify();}
+    if(e.key==='up'||e.key==='down'){this.treeCursor=Math.max(0,Math.min(rows.length-1,this.treeCursor+(e.key==='down'?1:-1)));this.branchPage=Math.floor(this.treeCursor/BRANCH_PAGE);this.scroll.scroll_to_item(this.treeCursor%BRANCH_PAGE);cx.stop_propagation();cx.notify();}
     const row=rows[this.treeCursor];
     if(e.key==='enter'){if(row?.ref)this.offerBranchMenu(row.ref,cx);else if(row){this.toggled.has(row.key)?this.toggled.delete(row.key):this.toggled.add(row.key);cx.notify();}cx.stop_propagation();}
     if(e.key==='escape'){this.checkoutMenu=null;cx.notify();}
     if(e.key==='space'||e.key===' '){if(row?.ref)this.browse(row.ref,cx);cx.stop_propagation();}
   }
+  pageBranches(page,cx){
+    this.branchPage=Math.max(0,Math.min(Math.ceil(this.visibleRows.length/BRANCH_PAGE)-1,page));
+    this.treeCursor=this.branchPage*BRANCH_PAGE;this.checkoutMenu=null;this.scroll.scroll_to_item(0);cx.notify();
+  }
+  prepareBranchRows(cx,stars=this.branchStars()){
+    const signature=JSON.stringify([this.query,[...this.toggled],[...stars]]),groups=this.groups;
+    if(this.rowGroups===groups&&this.rowSignature===signature)return;
+    this.rowGroups=groups;this.rowSignature=signature;
+    this.visibleRows=[];
+    const query=this.query,toggled=new Set(this.toggled);
+    cx.spawn(async cx=>{
+      await cx.sleep(0);
+      if(this.groups!==groups||this.rowSignature!==signature)return;
+      const rows=await menuRows({refs:{local:groups.filter(b=>b.kind==='local'),remote:groups.filter(b=>b.kind==='remote')},query,toggled,stars},()=>cx.sleep(0));
+      if(this.groups!==groups||this.rowSignature!==signature)return;
+      this.visibleRows=rows;
+      this.branchPage=Math.max(0,Math.min(this.branchPage||0,Math.ceil(this.visibleRows.length/BRANCH_PAGE)-1));
+      cx.notify();
+    });
+  }
   selectCommit(commit,cx){
-    if(!commit?.repository)return;
+    if(!commit?.repository||this.context!==this.key()||!this.history.includes(commit))return;
     const request=++this.detailGeneration;this.diffGeneration++;this.selectedCommit=commit.key;this.detail=null;this.commitFiles=[];this.diffText=null;this.detailLoading=true;
     this.diffRows=[];const context=this.key();cx.spawn(async cx=>{try{const d=await gitData({action:'details',root:commit.repository.root,hash:commit.hash},workspaceProject()?.on);
       if(request!==this.detailGeneration||context!==this.key())return;this.detail={...d,repository:commit.repository,key:commit.key};this.commitFiles=d.files;this.detailError=null;
@@ -174,7 +227,7 @@ export default class GitToolWindow extends View {
   prepareDiff(){const lines=(this.diffText||'').split('\n'),first=lines.findIndex(l=>l.startsWith('@@ '));
     this.diffRows=first<0?[]:(this.diffMode==='split'?sideBySide:unified)(lines.slice(first),5000);this.diffScroll?.scroll_to_item(0);}
   checkout(branch,cx,paths={}){
-    const project=workspaceProject();if(!branch||!project||get('git-busy'))return;
+    const project=workspaceProject();if(!branch||!project||this.context!==this.key()||!this.groups.includes(branch)||get('git-busy'))return;
     if(this.pendingTransfer?.project===project.id){this.error='Finish the pending portable-edit transfer before starting another checkout.';cx.notify();return;}
     const ambiguous=branch.members.find(m=>m.worktrees.length>1&&!paths[m.repository.id]);
     if(ambiguous){this.checkoutChoice={project:project.id,branch,member:ambiguous,paths};cx.notify();return;}
@@ -188,7 +241,7 @@ export default class GitToolWindow extends View {
   resume(cx){const pending=this.pendingTransfer;if(!pending||pending.project!==workspaceProject()?.id||!this.begin())return;
     cx.spawn(async cx=>{try{const result=await workspaceOperation({action:'resume',transfers:pending.workspace.transfers.filter(t=>t.state!=='complete'),resolved:true},workspaceProject().on);pending.workspace.transfers=result.transfers;put('checkout-result',pending);this.pendingTransfer=null;this.error=null;}
       catch(error){this.error=String(error.message||error);}finally{this.end();put('refresh',Date.now());this.refresh(cx);cx.notify();}});}
-  askCreate(cx,branch=this.selectedBranch){if(get('git-busy'))return;this.dialog={kind:'create',project:workspaceProject()?.id,context:this.key(),from:branch};this.createError=null;this.name.set_value('');this.name.focus();cx.notify();}
+  askCreate(cx,branch=this.selectedBranch){if(get('git-busy')||this.context!==this.key()||branch&&!this.groups.includes(branch))return;this.dialog={kind:'create',project:workspaceProject()?.id,context:this.context,from:branch};this.createError=null;this.name.set_value('');this.name.focus();cx.notify();}
   submitDialog(cx){
     const d=this.dialog;if(!d||d.context!==this.key()||get('git-busy'))return;
     if(d.kind==='create')return this.create(cx);
@@ -205,7 +258,7 @@ export default class GitToolWindow extends View {
   }
   branchOperation(action,branch,cx,options={}){
     const project=workspaceProject(),context=this.key();
-    if(!project||!branchMenuActions(branch).some(a=>a.id===action&&a.enabled)||!this.begin())return;
+    if(!project||context!==this.context||!this.groups.includes(branch)||!branchMenuActions(branch).some(a=>a.id===action&&a.enabled)||!this.begin())return;
     if(action==='delete'){this.generation++;this.again=true;}
     const enabled=visibleRepositories(project,get('repositories'),get('git-filters'));
     const repositories=branch.members.filter(m=>enabled.some(r=>r.id===m.repository.id)).map(m=>({...m.repository,expected:m.ref.hash}));
@@ -257,12 +310,13 @@ export default class GitToolWindow extends View {
       if(e.arrow)out.push(div().absolute().left(x1-4).top(e.direction==='UP'?0:16).text_size(10).child(e.direction==='UP'?'⌃':'⌄'));return out;
     })).children(nodes.map(e=>div().absolute().left(x(e.position)-3).top(11).size(6).rounded(RADIUS.circle).bg(colors[Math.abs(e.color)%colors.length])));}
   render(cx){
-    if(!checking()&&this.context!==this.key())this.refresh(cx);
+    if(!checking())this.refreshIfDue(cx);
     const t=theme(),active=activeWorkspace();
     const columns=this.columnWidths();
-    const refs={local:this.groups.filter(b=>b.kind==='local'),remote:this.groups.filter(b=>b.kind==='remote')};
     const stars=this.branchStars();
-    this.visibleRows=menuRows({refs,query:this.query,toggled:this.toggled,stars});
+    if(!checking())this.prepareBranchRows(cx,stars);
+    this.branchPage=Math.max(0,Math.min(this.branchPage||0,Math.ceil(this.visibleRows.length/BRANCH_PAGE)-1));
+    const pageStart=this.branchPage*BRANCH_PAGE,pageRows=this.visibleRows.slice(pageStart,pageStart+BRANCH_PAGE),context=this.context;
     const left=v_flex().size_full().min_h(0).min_w(0).p(4).gap(4).rounded(RADIUS.panel).bg(t.background)
       .child(h_flex().h(30).flex_none().items_center().px(6).rounded(RADIUS.panel).bg(t.chrome).child(div().flex_1().min_w(0).truncate().font_semibold().child('Branches'))
         .child(this.tool('branch-new','add','New branch across included repositories',cx=>this.askCreate(cx),!get('git-busy')))
@@ -271,12 +325,13 @@ export default class GitToolWindow extends View {
       .child(div().h(28).flex_none().px(6).border_1().border_color(t.input).rounded(RADIUS.control).child(Input.new(this.search).size_full().text_size(12)))
       .child(v_flex().id('branches-tree').flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).track_focus(this.handle)
         .on_key_down((e,cx)=>this.treeKey(e,cx))
-        .children(this.visibleRows.map((row,rowIndex)=>{
+        .children(pageRows.map((row,index)=>{
+          const rowIndex=pageStart+index;
           const branch=row.ref,dirty=branch?.members.reduce((n,m)=>n+m.worktrees.reduce((n,w)=>n+(w.dirty||0),0),0)||0;
           const isActive=branch?.kind==='local'&&active?.members.some(m=>m.branch===branch.name&&branch.members.some(b=>b.repository.id===m.repository));
           const branchRow=h_flex().id('branch-row-'+row.key).h(27).flex_none().min_w(0).pl(6+(row.depth||0)*12).pr(6).gap(4).items_center().rounded(RADIUS.control)
             .bg(t.background).cursor_pointer().hover(s=>s.bg(t.hover))
-            .on_click((_e,cx)=>{this.treeCursor=rowIndex;this.handle.focus();if(branch)this.browse(branch,cx);else{this.toggled.has(row.key)?this.toggled.delete(row.key):this.toggled.add(row.key);cx.notify();}})
+            .on_click((_e,cx)=>{if(context!==this.context||context!==this.key())return;this.treeCursor=rowIndex;this.handle.focus();if(branch)this.browse(branch,cx);else{this.toggled.has(row.key)?this.toggled.delete(row.key):this.toggled.add(row.key);cx.notify();}})
             .on_mouse_down('right',(event,cx)=>{if(branch){this.treeCursor=rowIndex;this.handle.focus();this.offerBranchMenu(branch,cx,event);}})
             .child(icon(branch?(row.starred?'star':'branch'):row.open?'chevronDown':'chevronRight'))
             .child(div().flex_1().min_w(0).truncate().when(isActive,e=>e.font_semibold()).child(row.label))
@@ -284,7 +339,12 @@ export default class GitToolWindow extends View {
             .when(dirty>0,e=>e.child(div().text_size(10).text_color(t.ansi3).child(String(dirty))))
             .tooltip(branch?[branch.name,...branch.members.map(m=>`${m.repository.name}: ${m.worktrees.map(w=>w.path).join(', ')||'not checked out'}`)].join('\n'):row.label);
           return branchRow;
-        })));
+        })))
+      .when(this.visibleRows.length>BRANCH_PAGE,e=>e.child(h_flex().h(28).flex_none().items_center().gap(4)
+        .child(this.button('branch-page-prev','Previous',cx=>this.pageBranches(this.branchPage-1,cx),false,this.branchPage>0))
+        .child(div().flex_1().text_size(10).text_color(t.dim).child(`${pageStart+1}–${Math.min(pageStart+BRANCH_PAGE,this.visibleRows.length)} / ${this.visibleRows.length}`))
+        .child(this.button('branch-page-next','Next',cx=>this.pageBranches(this.branchPage+1,cx),false,pageStart+BRANCH_PAGE<this.visibleRows.length))))
+      .when(this.loading,e=>e.child(div().h(22).text_size(11).text_color(t.dim).child('Loading Git history…')));
     const menu=this.checkoutMenu?.context===this.key()?this.checkoutMenu:null;
     const branchMenu=menu&&v_flex().w(260).p(4).rounded(RADIUS.panel).bg(t.popover).border_1().border_color(t.border).shadow_lg()
       .on_mouse_down_out((_e,cx)=>{this.checkoutMenu=null;cx.notify();})

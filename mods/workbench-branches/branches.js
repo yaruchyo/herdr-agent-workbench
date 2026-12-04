@@ -1,5 +1,6 @@
 // Pure Local/Remote branch-name grouping shared by mouse and keyboard navigation.
 export const branchStarKey=branch=>`${branch.kind}:${branch.name}`;
+const compare=(a,b)=>a<b?-1:a>b?1:0;
 export function branchMenuActions(branch,starred=false) {
   const named=!branch.detached,local=named&&branch.kind==='local';
   return [
@@ -12,19 +13,26 @@ export function branchMenuActions(branch,starred=false) {
     {id:'delete',label:'Delete Branch…',enabled:local},
   ];
 }
-export function menuRows({refs,query='',toggled=new Set(),stars=new Set()}) {
+export async function menuRows({refs,query='',toggled=new Set(),stars=new Set()},yieldFrame=async()=>{}) {
   const q=query.trim().toLowerCase(),rows=[];
   for(const [id,label,defaultOpen] of [['local','Local',true],['remote','Remote',false]]){
-    const list=refs[id].filter(ref=>!q||ref.name.toLowerCase().includes(q));
+    const list=[];
+    for(let i=0;i<refs[id].length;i++){
+      const ref=refs[id][i];if(!q||ref.name.toLowerCase().includes(q))list.push(ref);
+      if(i%500===499)await yieldFrame();
+    }
     if(q&&!list.length)continue;
     const key=`s:${id}`,open=Boolean(q)||(toggled.has(key)?!defaultOpen:defaultOpen);
     rows.push({key,kind:'section',id,label,open});
     if(!open)continue;
-    const starred=list.filter(ref=>!ref.detached&&stars.has(branchStarKey(ref))).sort((a,b)=>a.name.localeCompare(b.name));
+    const starred=list.filter(ref=>!ref.detached&&stars.has(branchStarKey(ref))).sort((a,b)=>compare(a.name,b.name));
+    const pinned=new Set(starred);
     for(const ref of starred)rows.push({key:`b:${id}:${ref.name}`,kind:'branch',depth:1,label:ref.name,ref,starred:true});
     const root={folders:new Map(),leaves:[]};
-    for(const ref of list){
-      if(starred.includes(ref))continue;
+    for(let i=0;i<list.length;i++){
+      if(i%500===499)await yieldFrame();
+      const ref=list[i];
+      if(pinned.has(ref))continue;
       const parts=ref.name.split('/');let node=root;
       for(const part of parts.slice(0,-1)){
         if(!node.folders.has(part))node.folders.set(part,{folders:new Map(),leaves:[]});
@@ -32,15 +40,19 @@ export function menuRows({refs,query='',toggled=new Set(),stars=new Set()}) {
       }
       node.leaves.push({label:parts.at(-1),ref});
     }
-    const walk=(node,path,depth)=>{
-      for(const [name,child] of [...node.folders].sort(([a],[b])=>a.localeCompare(b))){
+    const walk=async(node,path,depth)=>{
+      for(const [name,child] of [...node.folders].sort(([a],[b])=>compare(a,b))){
         const full=path?`${path}/${name}`:name,key=`f:${id}:${full}`,open=Boolean(q)||!toggled.has(key);
         rows.push({key,kind:'folder',label:name,path:full,depth,open});
-        if(open)walk(child,full,depth+1);
+        if(open)await walk(child,full,depth+1);
       }
-      for(const leaf of node.leaves.sort((a,b)=>a.label.localeCompare(b.label)))rows.push({key:`b:${id}:${leaf.ref.name}`,kind:'branch',depth,...leaf});
+      node.leaves.sort((a,b)=>compare(a.label,b.label));
+      for(let i=0;i<node.leaves.length;i++){
+        const leaf=node.leaves[i];rows.push({key:`b:${id}:${leaf.ref.name}`,kind:'branch',depth,...leaf});
+        if(i%500===499)await yieldFrame();
+      }
     };
-    walk(root,'',1);
+    await walk(root,'',1);
   }
   return rows;
 }

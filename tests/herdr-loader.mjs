@@ -8,6 +8,7 @@ const source = `
   export const run = (...args) => globalThis.testHerdr.run(...args);
   export const settings = () => globalThis.testHerdr.settings;
   export const window = () => globalThis.testHerdr.window;
+  export const layout = () => globalThis.testHerdr.layout;
   export const appHome = () => '/fixture-home';
   export const readTextFile = (...args) => globalThis.testHerdr.readTextFile(...args);
   export const agents = () => globalThis.testHerdr.agents;
@@ -16,11 +17,18 @@ const source = `
   export const theme = () => ({});
   export const checking = () => false;
   export const nextCommand = () => new Promise(() => {});
+  export const spaces = () => [];
+  export const panes = () => [];
+  export const focused = () => null;
+  export const props = () => ({});
+  export const closeOverlay = () => {};
+  export const notify = () => {};
+  export const watchFolder = () => { throw Error('Unexpected folder watch in unit test'); };
 `;
 // Panel modules import these at load; tests call controller methods, not render.
 const ui = `
   const none = () => { throw Error("Use the native fixture for rendering"); };
-  export const div = none, svg = none, PathBuilder = {}, View = class {};
+  export const div = none, svg = none, image = none, Background = {}, PathBuilder = {}, View = class {};
   export const h_flex = none, v_flex = none, h_resizable = none, v_resizable = none, resizable_panel = none,
     v_virtual_list = none, InputState = {}, Input = {}, ScrollHandle = {}, Popup = {},
     VirtualListScrollHandle = {}, Scrollbar = {}, TextareaState = {}, Textarea = {};

@@ -11,7 +11,9 @@ test('switching projects during a running scan clears old branches and ignores t
   const pending = [];
   globalThis.testHerdr = {
     state:new Map([['agent-workbench.projects',projects],['agent-workbench.project','A'],
+      ['agent-workbench.dock','branches'],
       ['agent-workbench.repositories',{A:{repositories:[repo('a')]},B:{repositories:[repo('b')]}}]]),
+    layout:{id:'root',type:'column',children:[{id:'branches',type:'block'}]},
     readTextFile:async()=>'source',
     exec:async(_command,args)=>{
       const request = JSON.parse(args.at(-1)), reply = result => ({code:0,stdout:JSON.stringify({ok:true,...result})});
@@ -21,8 +23,8 @@ test('switching projects during a running scan clears old branches and ignores t
         refs:[{kind:'local',name:'branch-of-'+request.repository.name,full:'refs/heads/x',hash:'h'}]}}))));
     },
   };
-  const cx = {spawn:fn=>fn(cx),notify(){}};
-  const view = Object.assign(Object.create(GitToolWindow.prototype),{generation:0,detailGeneration:0,diffGeneration:0,limit:300});
+  const cx = {spawn:fn=>{let done=false;fn(cx).finally(()=>{done=true;});return{is_done:()=>done};},sleep:async()=>{},notify(){}};
+  const view = Object.assign(Object.create(GitToolWindow.prototype),{generation:0,detailGeneration:0,diffGeneration:0,limit:300,contextMenu:{open(){assert.fail('stale branch menu opened');}}});
   const branches = () => view.groups.map(b => b.name);
 
   view.refresh(cx); await settle(); pending.shift()(); await settle();
@@ -30,13 +32,38 @@ test('switching projects during a running scan clears old branches and ignores t
 
   view.error = 'a: scan failed';                         // A's last scan reported an error.
   view.refresh(cx); await settle();                      // A rescan is still running...
+  view.refreshIfDue(cx);
+  assert.equal(view.again,false,'periodic ticks must not queue a duplicate scan');
+  const oldBranch=view.groups[0];
   testHerdr.state.set('agent-workbench.project','B');    // ...when the user switches project.
   view.refresh(cx);
   assert.deepEqual(branches(), [], 'previous project branches must clear immediately');
   assert.equal(view.error, null, 'previous project errors must clear immediately');
+  view.offerBranchMenu(oldBranch,cx);
+  assert.equal(view.checkoutMenu,null);
 
   pending.shift()(); await settle();                     // Late A result is discarded.
   assert.deepEqual(branches(), []);
   pending.shift()(); await settle();                     // Queued refresh loads B.
   assert.deepEqual(branches(), ['branch-of-b']);
+
+  view.refresh(cx); await settle();
+  testHerdr.state.set('agent-workbench.project','A');view.refresh(cx);
+  testHerdr.state.set('agent-workbench.project','B');view.refresh(cx);
+  pending.shift()();await settle();
+  assert.deepEqual(branches(),[],'B→A→B must reject the first visit’s B result');
+  pending.shift()();await settle();
+  assert.deepEqual(branches(),['branch-of-b']);
+
+  testHerdr.state.set('agent-workbench.dock','terminals');
+  view.loadedAt=0;view.refreshIfDue(cx);await settle();assert.equal(pending.length,0);
+  testHerdr.state.set('agent-workbench.project','A');view.refreshIfDue(cx);
+  assert.deepEqual(branches(),[],'hidden panels invalidate departed project state without scanning');
+  assert.equal(pending.length,0);
+  testHerdr.state.set('agent-workbench.project','B');view.refreshIfDue(cx);
+  testHerdr.state.set('agent-workbench.dock','branches');testHerdr.layout.hidden=true;
+  view.refreshIfDue(cx);await settle();assert.equal(pending.length,0,'collapsed dock must not poll');
+  testHerdr.layout.hidden=false;
+  view.refresh({...cx,spawn(){throw Error('task admission failed');}});
+  assert.equal(view.loading,false);assert.match(view.error,/task admission/);
 });

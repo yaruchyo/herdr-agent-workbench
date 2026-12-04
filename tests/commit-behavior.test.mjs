@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 const { commitMessage } = await import('../mods/workbench-git/commit-message.js');
 const { changeEdits } = await import('../mods/workbench-git/change-edits.js');
 const { reviewComments } = await import('../mods/workbench-git/review-comments.js');
+const {default:GitUi} = await import('../mods/workbench-git/main.js');
 
 function context() {
   const tasks=[];
@@ -13,6 +14,35 @@ function context() {
 function setup() {
   globalThis.testHerdr={state:new Map([['agent-workbench.project','p']]),settings:{zoom:1},window:{active:true}};
 }
+
+test('Commit pages keep all changes, navigate across pages, and stage full groups', () => {
+  setup();const {cx}=context(),scrolled=[],staged=[];
+  const project={id:'p',root:'/repo'},member={repository:'r',cwd:'/repo',name:'repo',branch:'main'};
+  testHerdr.state.set('agent-workbench.projects',[project]);
+  testHerdr.state.set('agent-workbench.repositories',{p:{repositories:[{id:'r',root:'/repo',name:'repo',worktrees:[{path:'/repo',branch:'main'}]}]}});
+  const files=Array.from({length:9000},(_,i)=>({path:`key-${i}`,rawPath:`src/file-${String(i).padStart(5,'0')}.txt`,member,untracked:true,staged:i===8999?'all':'none',status:'A'}));
+  const host=Object.assign(Object.create(GitUi.prototype),{files,byPath:new Map(files.map(f=>[f.path,f])),workspace:{selectTarget(){}},
+    collapsedDirs:new Set(),filterCollapsed:new Set(),query:'',grouping:{directory:false,repository:true,status:true},treeCursor:0,
+    treeFocus:{focus(){}},treeScroll:{scroll_to_item:i=>scrolled.push(i)},scroll:{scroll_to_item(){}},
+    highlighted:new Set(),openFiles:new Map(),items:[],stage:(paths,add)=>staged.push({paths,add}),
+    rebuild(){this.rebuildTree();}});
+  host.rebuildTree();assert.equal(host.fileOrder.length,9000);
+  host.pageTree(1,cx);assert.equal(host.treeCursor,150);assert.equal(host.selected,undefined);
+  host.treeCursor=149;host.treeKey({key:'down'},cx);
+  assert.equal(host.treeCursor,150);assert.equal(scrolled.at(-1),0);
+  const selected=host.treeRows[150].file.path;assert.equal(host.selected,selected);
+  host.treeKey({key:' '},cx);assert.deepEqual(staged.at(-1),{paths:[selected],add:true});
+  host.pageTree(0,cx);host.treeKey({key:' '},cx);
+  assert.equal(staged.at(-1).paths.length,9000,'section checkbox/Space keeps the full group across pages');
+  host.reveal('key-8999',cx);assert.equal(host.treeCursor,9001);assert.equal(scrolled.at(-1),1);
+  host.selectFile('key-8997',{modifiers:{shift:true}},cx);assert.equal(host.highlighted.size,3);
+  assert.equal(files.at(-1).staged,'all','browsing and page navigation preserve staged data');
+  host.setQuery('file-08999',cx);assert.equal(host.treeCursor,0);assert.equal(host.treeRows.length,3);
+  assert.deepEqual(host.fileOrder,['key-8999']);assert.equal(host.files.length,9000);
+  host.setQuery('',cx);host.pageTree(1000,cx);assert.equal(host.treeCursor,9000);
+  host.pageTree(0,cx);host.toggleDir(host.treeRows[0],cx);assert.equal(host.treeRows.length,1);
+  assert.equal(host.fileOrder.length,9000,'collapse does not drop commit/staging targets');
+});
 
 test('message resizing persists only on release and retains preferred height in short panels', () => {
   setup(); const {cx}=context(),host=Object.assign({treeFocus:{focus(){}}},commitMessage);

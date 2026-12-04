@@ -11,6 +11,12 @@ Input: topologically ordered commits `{id, parents, timestamp}` and reference he
 IDs include repository identity. The engine preserves the supplied row order,
 rejects duplicate IDs and backwards/self edges, and handles unloaded parents.
 
+The JS model retains repository-qualified IDs. At the subprocess boundary,
+`graphRequest()` assigns short string IDs in row order, with distinct IDs for
+unloaded parents and only loaded heads. Returned rows map back through their
+numeric ordinal. This keeps large multi-repository requests below argv limits
+without changing drawing instructions or connecting identical hashes across repos.
+
 Output: `{rows: [{id, elements}], width, engine}`. Elements retain the existing
 node/edge position, other-row position, direction, colour, line style and arrow
 fields. The native GPUI renderer owns pixels, theme, scrolling and interactions.

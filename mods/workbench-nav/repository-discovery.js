@@ -7,6 +7,19 @@ export class RepositoryDiscovery {
   constructor() { this.running = new Set(); this.checked = new Map(); }
   refresh(cx) {
     if (get("git-busy")) return;
+    // Migrate old caches, including closed projects. Full refs belong to the Git
+    // panel; workspace consumers only need local branches and checkout metadata.
+    if (!this.compacted) {
+      const inventory = get("repositories") || {};
+      let changed = false;
+      for (const scan of Object.values(inventory)) for (const repo of scan.repositories || []) {
+        if (repo.refs?.some(ref => ref.kind !== 'local')) {
+          repo.refs = repo.refs.filter(ref => ref.kind === 'local'); changed = true;
+        }
+      }
+      if (changed) put("repositories", inventory);
+      this.compacted = true;
+    }
     const revision = get("repositories-refresh") || 0;
     const projects = get("projects") || [];
     // A single owner, two scans at most, and a one-minute cache even on failure.
@@ -25,7 +38,7 @@ export class RepositoryDiscovery {
           // Retain history inventory until the Git panel refreshes it. Discovery
           // owns filesystem roots, not ref/status-cache lifetime.
           for(const repo of scan.repositories){const old=inventory[project.id]?.repositories.find(r=>r.id===repo.id);
-            if(old?.refs)repo.refs=old.refs;
+            if(old?.refs)repo.refs=old.refs.filter(ref=>ref.kind==='local');
             repo.worktrees=repo.worktrees.map(tree=>{const previous=old?.worktrees.find(w=>w.path===tree.path);return previous?{...previous,...tree}:tree;});}
           if (!scan.complete) {
             // A timeout/offline subdirectory cannot silently remove existing targets.

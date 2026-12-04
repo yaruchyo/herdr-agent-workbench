@@ -2,6 +2,10 @@
 import {readTextFile,appHome} from 'herdr';
 import {runPythonHelper} from './python-helper.js';
 export async function gitData(request,on=null){
+  if(request.repository){
+    const {id,root,name}=request.repository;
+    request={...request,repository:{id,root,name}};
+  }
   const source=await readTextFile(`${appHome()}/mods/workbench-branches/${request.action==='layout'?'graph_layout.py':'git_data.py'}`);
   const result=await runPythonHelper(['-B','-c',source,JSON.stringify(request)],{on,timeout:90000});
   return result.result;
