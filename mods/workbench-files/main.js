@@ -52,8 +52,7 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
   return null;
 }
 
-function location() {
-  const review = workspaceLocation() || shared("agent-workbench.review");
+function location(review = workspaceLocation() || shared("agent-workbench.review")) {
   return { cwd: review?.cwd || null, on: review?.on || null, space: review?.project || null };
 }
 const key = () => JSON.stringify(location());
@@ -101,7 +100,7 @@ export default class Files extends View {
     cx.timer.every(500, cx => this.refreshIfDue(cx));
   }
 
-  refreshIfDue(cx) {
+  refreshIfDue(cx, at) {
     if (shared("agent-workbench.mode") !== "files") return;
     const active = window()?.active !== false, context = this.context;
     const refocused = active && this.windowActive === false;
@@ -110,7 +109,7 @@ export default class Files extends View {
     if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
     if (!active || this.loading) return;
     const now = Date.now();
-    if (context.catchUp || (context.dirtyAt && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx);
+    if (context.catchUp || (context.dirtyAt && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx, at);
   }
 
   watch(root, context, cx) {
@@ -214,8 +213,8 @@ export default class Files extends View {
     }
   }
 
-  refresh(cx) {
-    const { cwd, on } = location(), next = key();
+  refresh(cx, at = location()) {
+    const { cwd, on } = at, next = JSON.stringify(at);
     const visiting = next !== this.context?.key;
     if (visiting) {
       this.actions?.dismiss(cx, false);
@@ -227,7 +226,7 @@ export default class Files extends View {
       this.context = { key: next, cwd, on, dirtyAt: 0, treeRevision: 0, dirtyFolders: new Set() }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
       this.pending = new Set(); this.marks = {}; this.file = null; this.error = null; this.limited = false;
       this.loading = false;
-      this.editor.activate(location(), cx);
+      this.editor.activate(at, cx);
     }
     const context = this.context;
     const now = Date.now();
@@ -390,16 +389,17 @@ export default class Files extends View {
   }
 
   render(cx) {
+    const review = workspaceLocation() || shared("agent-workbench.review"), at = location(review);
     if (!checking()) {
-      if (key() !== this.context?.key) this.refresh(cx);
-      else this.refreshIfDue(cx);
+      if (JSON.stringify(at) !== this.context?.key) this.refresh(cx, at);
+      else this.refreshIfDue(cx, at);
     }
     const t = theme();
     if (this.actions?.menu && !this.actions.valid()) this.actions.dismiss(cx, false);
     const request=shared("agent-workbench.open-file");
     const requestId = request ? JSON.stringify(request) : null;
     if (!checking() && request && requestId !== this.openRequest &&
-        (request.root === this.root || (request.project && request.project === location().space)) &&
+        (request.root === this.root || (request.project && request.project === at.space)) &&
         (request.on === undefined || (request.on || null) === this.on)) {
       this.openRequest = requestId; localStorage.setItem("editor.open-request", requestId);
       this.editor.open(`${request.root}/${request.path}`, cx);
@@ -410,7 +410,7 @@ export default class Files extends View {
     this.cursorPath = null; this.visibleRows=[];
     const header = panelHeader("project-tree-header", t).px(10).gap(5)
         .child(div().flex_1().min_w(0).truncate().font_semibold().tooltip(this.root||"")
-          .child(workspaceLocation()?.name || shared("agent-workbench.review")?.name || this.root?.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || ""))
+          .child(review?.name || this.root?.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || ""))
         .child(div().id("project-collapse").size(24).flex_none().flex().items_center().justify_center().rounded(RADIUS.control).tooltip("Collapse All").cursor_pointer().hover(e=>e.bg(t.hover))
           .on_click((_e,cx)=>{this.folders.clear();if(this.context)this.context.treeRevision=(this.context.treeRevision||0)+1;cx.notify();}).child(svg("mods/workbench-nav/icons/collapseAll.svg").size(16).text_color(t.muted)));
     const tree = panelShell("project-tree-panel", t)

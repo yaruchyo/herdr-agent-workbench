@@ -39,6 +39,10 @@ Herdr's app home.
   the project while its terminals keep running.
 - Use **Project** or **Commit** on the upper left rail.
 - Use **Git**, **Worktrees**, or **Terminal** on the lower left rail.
+- Git history loads while the Git panel is visible. Large branch/search results
+  use 150-row pages; Previous/Next and arrow-key navigation keep all rows reachable.
+- Commit uses 150-row pages for large change trees too. Filtering, Shift-selection,
+  folder checkboxes, staged counts and commits still use the full change set.
 - Toggle the Agents panel with the chat-bubbles icon on the right.
 - **Your messages** below Agents follows the selected OpenCode chat. Drag the
   horizontal divider up/down to allocate space; Herdr remembers the sizing.
@@ -137,9 +141,11 @@ machine. Those are historical verification records, not dependencies of this fol
 Portable behavior checks use Node.js 22.18+ and Python's built-in test runners:
 `node --test tests/*.test.mjs` and `python3 -B -m unittest discover -s tests`.
 Git tests use disposable repositories and an isolated home; they do not use your remotes.
-With Herdr installed, `python3 -B tests/native_check.py` checks nine populated
+With Herdr installed, `python3 -B tests/native_check.py` checks twelve populated
 Commit states using memory-only targets. Its optional `--live <screenshot-folder>`
 opens a temporary fixture overlay, captures those states, and removes the fixture.
+`python3 -B tests/native_branches.py` checks populated first/middle/last pages of
+a 35,000-branch tree using the native renderer.
 `python3 -B tests/history-native.py` checks seven history descriptions. The Node
 history-view test separately invokes deferred rows to catch handler registration
 errors that an initial native check cannot catch. Exercise real scrolling,

@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import importlib.util
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -54,6 +56,26 @@ class GitHelpers(unittest.TestCase):
         self.assertEqual((checkout / 'file.txt').read_text(), 'base\n')
         self.assertEqual((self.repo / 'file.txt').read_text(), 'unfinished\n')
         self.assertEqual(self.git('branch', '--show-current'), 'main')
+
+    def test_history_revision_set_uses_stdin_without_changing_results(self):
+        spec = importlib.util.spec_from_file_location('git_data', ROOT/'mods/workbench-branches/git_data.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        head = self.git('rev-parse', 'HEAD')
+        self.git('branch', 'alias')
+        original = module.git
+        calls = []
+        def observe(root, *args, **kwargs):
+            if args[0] == 'log':
+                calls.append((args, kwargs))
+            return original(root, *args, **kwargs)
+        with patch.object(module, 'git', observe):
+            result = module.scan(self.identity)
+        self.assertEqual([c['hash'] for c in result['commits']], [head])
+        args, options = calls[0]
+        self.assertIn('--stdin', args)
+        self.assertNotIn(head, args)
+        self.assertEqual(options['data'], (head+'\n').encode())
 
     def test_rename_preserves_exact_checkout_and_dirty_contents(self):
         tree = self.folder / 'linked'

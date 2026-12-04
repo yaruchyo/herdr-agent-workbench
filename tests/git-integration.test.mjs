@@ -53,8 +53,10 @@ test('shared Python runner executes Git reads, local graph layout and bootstrapp
     readTextFile:file=>readFile(new URL('../'+file.replace('/fixture-home/',''),import.meta.url),'utf8'),
   };
   const repository={id:f.member.repository,root:f.repo,name:'repo'};
-  const scan=await gitData({action:'scan',repository},'captured-machine');
+  const scan=await gitData({action:'scan',repository:{...repository,refs:[{kind:'remote',name:'unused-cache'}]}},'captured-machine');
   assert.equal(scan.commits.length,1);assert.equal(scan.worktrees.length,2);
+  assert.deepEqual(JSON.parse(calls[0].args.at(-1)).repository,repository);
+  assert.deepEqual(scan.repository,repository);
   assert.equal(calls[0].args[0],'-B');assert.equal(calls[0].options.on,'captured-machine');
   const graph=await gitData({action:'layout',commits:[{id:'head',parents:[],timestamp:1}],heads:['head']});
   assert.equal(graph.rows[0].id,'head');assert.equal(calls[1].options.on,null);

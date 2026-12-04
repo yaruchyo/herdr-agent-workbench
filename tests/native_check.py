@@ -1,4 +1,4 @@
-"""Check populated native Commit views without executing helpers or changing app state.
+"""Check populated native Commit views, including 9k-file pages, without executing helpers or changing app state.
 
 python3 -B tests/native_check.py [--source /path/to/source] [--live /path/to/screenshots]
 --live temporarily opens an isolated fixture overlay and captures each populated state.
@@ -13,7 +13,8 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-MODES = ('split', 'unified', 'comments', 'draft', 'rollback', 'grouping', 'menu', 'resized', 'compact')
+MODES = ('split', 'unified', 'comments', 'draft', 'rollback', 'grouping', 'menu', 'resized', 'compact',
+         'large-first', 'large-middle', 'large-last')
 
 
 def prepare(target, source):

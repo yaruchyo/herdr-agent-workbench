@@ -1,7 +1,7 @@
 import {shared,setShared,run} from 'herdr';
 import {featureWorkspaces,checkoutWorkspaces,workspaceSelection,workspaceKey} from './workspace-model.js';
 const get=k=>shared('agent-workbench.'+k);
-export const workspaceProject=()=> (get('projects')||[]).find(p=>p.id===get('project'));
+export const workspaceProject=()=> {const id=get('project');return (get('projects')||[]).find(p=>p.id===id);};
 export const allWorkspaces=()=>featureWorkspaces(workspaceProject(),get('repositories')?.[get('project')]?.repositories||[],get('feature-workspaces')?.[get('project')]||[]);
 export const allCheckoutWorkspaces=()=>checkoutWorkspaces(workspaceProject(),get('repositories')?.[get('project')]?.repositories||[],get('feature-workspaces')?.[get('project')]||[]);
 export const activeWorkspace=()=>workspaceSelection(workspaceProject(),get('repositories'),get('feature-workspaces'),get('workspace-selections'),get('git-filters'));
@@ -16,8 +16,10 @@ export function selectWorkspace(id) {
 }
 
 export function workspaceLocation() {
-  const project=workspaceProject(),selected=activeWorkspace();
-  if(!project||!selected||!get('repositories')?.[project.id]&&!get('workspace-selections')?.[project.id])return null;
+  const project=workspaceProject(),inventory=get('repositories'),selections=get('workspace-selections');
+  if(!project||!inventory?.[project.id]&&!selections?.[project.id])return null;
+  const selected=workspaceSelection(project,inventory,get('feature-workspaces'),selections,get('git-filters'));
+  if(!selected)return null;
   return {cwd:selected.unavailable?null:selected.root||selected.members[0]?.cwd||null,
     on:project.on||null,project:project.id,name:selected.name,workspace:selected.id};
 }

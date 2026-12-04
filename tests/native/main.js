@@ -31,6 +31,20 @@ export default class CommitFixture extends View {
   }
   mode(mode,cx) {
     const git=this.git;
+    if(mode.startsWith('large-')){
+      // Render a completed large snapshot. The model/selection logic is exercised
+      // by the behavior test and the real async GitLab load, outside init's budget.
+      const member={repository:'repo',cwd:'/fixture',name:'Fixture',branch:'main',on:null};
+      const files=Array.from({length:9000},(_,i)=>({path:`large-${i}`,rawPath:`file-${i}.txt`,name:`file-${i}.txt`,
+        member,status:'A',untracked:true,staged:i===8999?'all':'none',add:0,del:0}));
+      const paths=files.map(f=>f.path),node={paths,staged:'some',name:'Unversioned Files'};
+      git.files=files;git.byPath=new Map(files.map(f=>[f.path,f]));git.tree={paths};git.fileOrder=paths;
+      git.treeRows=[{kind:'dir',key:'large-root',root:true,depth:0,node,open:true},
+        ...files.map(f=>({kind:'file',key:f.path,file:f,depth:1}))];
+      git.selected=null;git.items=[];git.sizes=[];git.splitView=null;git.reviewCompact=false;
+      git.pageTree(mode==='large-first'?0:mode==='large-middle'?30:1000,cx);
+      return;
+    }
     this.height=mode==='compact'?80:640;
     git.editMenu=null;git.rollbackDialog=null;git.groupingOpen=false;git.submitting=false;git.draft=null;
     git.commentText='';git.saveComments([]);git.reviewCompact=mode==='compact';

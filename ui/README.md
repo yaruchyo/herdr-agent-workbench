@@ -206,6 +206,18 @@ source loading, flags, targets and timeouts), and `tasks.js` bounds concurrent
 reads (callers retain error handling and stale-result checks). These modules do
 not retain a view's `cx` or own timers. Edit their canonical `ui/` sources.
 
+Repository inventory contains only local refs needed by workspace selection.
+Navigation compacts legacy caches; Branches keeps full refs in its own scan state.
+Workspace location reads one inventory snapshot per call; Files reuses its
+location through each synchronous render/refresh, with fresh async stale checks.
+Git scan diagnostics retain `branches-context`, now with the captured project and
+`loading` / `graph` / `ready` / `error` phase. Branch search/tree preparation yields
+between batches in a task, and the native renderer constructs only one 150-row
+page. Branch ordering is deterministic string order; full names remain searchable.
+Commit's separate change tree also renders 150 rows at a time, derived from its
+existing global `treeCursor`. `pageTree` changes only that cursor and tree scroll;
+the full file model and group paths remain authoritative for staging/commit.
+
 `context-menu.js` places right-click menus for Commit, Git branches, Worktrees,
 Project and Agents. A row's secondary press calls `open(event)` without stopping
 propagation; the panel root (`relative()`) calls `position(event, cx)` and renders

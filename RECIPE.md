@@ -118,6 +118,13 @@ owns divider sizes; `agent-workbench.history-terminal` follows selection and
 `agent-workbench.history-context` exposes counts/errors for diagnostics.
 
 Git and Python helpers read repositories and perform explicit Git operations.
+History scans run only with Git visible and do not queue duplicate periodic reads.
+Shared repository state holds local refs; full remote/tag refs stay in the Git
+panel. History revisions use Git stdin; graph requests use request-local IDs
+mapped back to repository-qualified commits. Branch lists render 150 rows per page.
+Commit change trees also render 150 rows per page while retaining the complete
+file model for filtering, group staging and commits. Keyboard navigation and
+Show Diff reveal the selected file's page; paging alone does not select or stage.
 `file-actions.swift` builds the macOS file/clipboard/Trash helper. The standalone
 Python graph engine needs no Java runtime. Markdown can load web images and open
 links; Git fetch/push use the configured network remotes. Source attributions

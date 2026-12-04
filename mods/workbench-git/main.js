@@ -29,6 +29,7 @@ import {createContextMenu} from './context-menu.js';
 // the folder watch would see it, and every refresh would start the next one.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", "-c", "core.quotePath=false"];
 const MAX_FILES = 1000, MAX_ROWS = 1500, MAX_NEW = 200, MAX_NEW_CHARS = 400000;
+const TREE_PAGE = 150;
 // Files open by default until the diff holds this many rows; later ones start folded.
 const ROW_BUDGET = 6000;
 // Herdr 0.1.18 accepts at most 10,000 variable-size virtual-list entries.
@@ -159,6 +160,7 @@ export default class GitUi extends View {
     this.filterInput.on("blur", (_e, cx) => { this.filtering = false; cx.notify(); });
     this.scroll = VirtualListScrollHandle.new();
     this.repositoryScroll = ScrollHandle.new();
+    this.treeScroll = ScrollHandle.new();
     this.treeFocus = cx.focus_handle();
     this.treeCursor = 0;
     this.diffFocus=cx.focus_handle();this.highlighted=new Set();this.details=new Map();this.detailRequest=0;
@@ -283,6 +285,7 @@ export default class GitUi extends View {
 
   // Another repo: what was opened, expanded or selected in the last one goes.
   forget() {
+    this.treeCursor=0;
     this.messageSizeDrag=null;
     if(this.splitView){this.splitView.cache.clear();this.splitView.model=null;this.splitView.drag=null;}
     this.collapsedDirs = new Set(); this.openFiles = new Map(); this.revealed = new Map(); this.sources = new Map();
@@ -674,8 +677,9 @@ export default class GitUi extends View {
 
   setQuery(query, cx) {
     if (query === this.query) return;
-    this.query = query; this.filterCollapsed = new Set();
+    this.query = query; this.filterCollapsed = new Set();this.treeCursor=0;
     this.rebuild();
+    this.treeScroll.scroll_to_item(0);
     cx.notify();
   }
 
@@ -734,6 +738,7 @@ export default class GitUi extends View {
   reveal(path, cx) {
     if(path===this.selected&&this.openFiles.get(path)!==false&&this.items.some(item=>item.path===path)){
       this.treeCursor=Math.max(0,this.treeRows.findIndex(row=>row.file?.path===path));
+      this.treeScroll.scroll_to_item(this.treeCursor%TREE_PAGE);
       cx.notify();return;
     }
     if(path!==this.selected){this.stagedView=false;this.copySelection=null;this.keepSelected=null;}
@@ -742,6 +747,7 @@ export default class GitUi extends View {
     this.openFiles.set(path, true); this.rebuild();
     this.scroll.scroll_to_item(0,"top");
     this.treeCursor = Math.max(0,this.treeRows.findIndex(row=>row.file?.path===path));
+    this.treeScroll.scroll_to_item(this.treeCursor%TREE_PAGE);
     cx.notify();
     if(this.details&&!this.stagingQueue)this.loadDetail(path,cx);
   }
@@ -777,6 +783,8 @@ export default class GitUi extends View {
 
   showDiff(cx) {
     if(!this.selected)return;
+    const row=this.treeRows.findIndex(row=>row.file?.path===this.selected);
+    if(row>=0){this.treeCursor=row;this.treeScroll.scroll_to_item(row%TREE_PAGE);}
     if(this.layout==="split"&&this.splitView){this.splitView.jump(1,cx,true);return;}
     this.diffFocus.focus();
     const index=this.items.findIndex(i=>i.kind==="line"&&(i.blockFirst||i.left?.type==="del"||i.right?.type==="add"));
@@ -891,6 +899,12 @@ export default class GitUi extends View {
     const path=order[index+by];if(path){this.highlighted=new Set([path]);this.reveal(path,cx);}
   }
 
+  pageTree(page,cx) {
+    const last=Math.max(0,Math.ceil(this.treeRows.length/TREE_PAGE)-1);
+    this.treeCursor=Math.max(0,Math.min(last,page))*TREE_PAGE;
+    this.editMenu=null;this.treeScroll.scroll_to_item(0);this.treeFocus.focus();cx.notify();
+  }
+
   treeKey(e,cx) {
     if(this.messageSizeDrag&&e.key==="escape"){this.messageSizeDrag=null;cx.stop_propagation();cx.notify();return;}
     if(this.groupingOpen){this.groupingKey(e,cx);return;}
@@ -899,6 +913,7 @@ export default class GitUi extends View {
     if(e.key==="up"||e.key==="down"){
       this.treeCursor=Math.max(0,Math.min(rows.length-1,this.treeCursor+(e.key==="down"?1:-1)));
       const row=rows[this.treeCursor];if(row?.kind==="file"){this.highlighted=new Set([row.file.path]);this.reveal(row.file.path,cx);}
+      this.treeScroll.scroll_to_item(this.treeCursor%TREE_PAGE);
       cx.stop_propagation();cx.notify();
     }else if(e.key==="left"||e.key==="right"){
       const row=rows[this.treeCursor];if(row?.kind==="dir"&&((e.key==="left"&&row.open)||(e.key==="right"&&!row.open)))this.toggleDir(row,cx);
@@ -1222,6 +1237,7 @@ export default class GitUi extends View {
     this.grouping=next;this.rebuildTree();
     const index=this.treeRows.findIndex(row=>path?row.file?.path===path:row.key===key);
     this.treeCursor=Math.max(0,index);
+    this.treeScroll.scroll_to_item(this.treeCursor%TREE_PAGE);
   }
 
   toggleGrouping(option,cx) {
@@ -1369,6 +1385,9 @@ export default class GitUi extends View {
       .when(Boolean(this.done), (e) => e.child(div().h(16).flex_none().text_size(11).line_height("16px").text_color(t.dim).truncate().child(this.done))));
 
     const noMatch = !empty && Boolean(this.query.trim()) && !this.tree.paths.length;
+    this.treeCursor=Math.max(0,Math.min(this.treeCursor,this.treeRows.length-1));
+    const treePage=Math.floor(this.treeCursor/TREE_PAGE),treeStart=treePage*TREE_PAGE;
+    const pageRows=this.treeRows.slice(treeStart,treeStart+TREE_PAGE);
     const filter = h_flex().id("octo-git-filter").h(28).flex_none().mx(6).mt(5).px(8).gap(6).items_center().rounded(RADIUS.control).border_1()
       .border_color(this.filtering ? t.muted : t.input).bg(t.background).cursor_text()
       .on_click(() => this.filterInput.focus())
@@ -1387,12 +1406,16 @@ export default class GitUi extends View {
         .on_size_change((size,cx)=>this.measureMessageArea(size,cx))
       .child(v_flex().flex_1().min_h(0).rounded(RADIUS.panel)
         .child(filter)
-        .child(v_flex().id("octo-git-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).track_focus(this.treeFocus)
+        .child(v_flex().id("octo-git-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).track_focus(this.treeFocus).track_scroll(this.treeScroll)
           .on_key_down((event,cx)=>this.treeKey(event,cx))
-          .when(!empty && !noMatch, (e) => e.children(this.treeRows.map((row) => this.treeRow(row, t))))
+          .when(!empty && !noMatch, (e) => e.children(pageRows.map((row) => this.treeRow(row, t))))
           .when(Boolean(empty), (e) => e.child(div().p(8).text_color(t.dim).child(empty)))
           .when(noMatch, (e) => e.child(div().p(8).text_color(t.dim).child("No files match")))
-          .when(Boolean(this.limited), (e) => e.child(div().p(8).text_size(11).text_color(t.dim).child(`Showing the first ${MAX_FILES.toLocaleString()} changed files`)))))
+          .when(Boolean(this.limited), (e) => e.child(div().p(8).text_size(11).text_color(t.dim).child(`Showing the first ${MAX_FILES.toLocaleString()} changed files`))))
+        .when(!empty&&!noMatch&&this.treeRows.length>TREE_PAGE,e=>e.child(h_flex().h(28).flex_none().px(6).gap(4).items_center()
+          .child(this.button("commit-page-prev","Previous","plain",treePage>0,cx=>this.pageTree(treePage-1,cx),t))
+          .child(div().flex_1().truncate().text_size(10).text_color(t.dim).child(`${treeStart+1}–${Math.min(treeStart+TREE_PAGE,this.treeRows.length)} / ${this.treeRows.length}`))
+          .child(this.button("commit-page-next","Next","plain",treeStart+TREE_PAGE<this.treeRows.length,cx=>this.pageTree(treePage+1,cx),t)))))
        .when(this.messageFits(),e=>e.child(this.messageResizeHandle(t)).child(commitBox))));
 
     const items = this.items, sizes = this.sizes;
@@ -1465,6 +1488,7 @@ export default class GitUi extends View {
     this.watched = null;
     this.scroll?.release();
     this.repositoryScroll?.release();
+    this.treeScroll?.release();
     this.filterInput?.release(); this.textarea?.release();
     this.commentInput?.release(); this.noteInput?.release();
     this.branches?.search?.release(); this.branches?.field?.release();
