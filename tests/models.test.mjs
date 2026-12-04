@@ -27,6 +27,15 @@ test('missing physical selections never fall back and filters keep exact targets
   assert.equal(visibleRepositories(project,inventory,{p:{hidden:['a','b']}}).length,0);
 });
 
+test('checkout selections skip branch refs; saved branch selections still resolve', () => {
+  const ref={kind:'local',name:'feature'},trap=new Proxy(ref,{get:()=>assert.fail('default/physical selection read a branch ref')});
+  const inventory={p:{repositories:repos.map(r=>({...r,refs:[trap]}))}},groups=checkoutWorkspaces(project,repos);
+  assert.equal(workspaceSelection(project,inventory,{},{},{}).id,groups[0].id);
+  assert.equal(workspaceSelection(project,inventory,{},{p:groups[1].id},{}).id,groups[1].id);
+  const branch=workspaceSelection(project,{p:{repositories:repos.map(r=>({...r,refs:[ref]}))}},{},{p:'branch:feature'},{});
+  assert.deepEqual(branch.members.map(m=>m.cwd),['/trees/feature/a','/trees/feature/b']);
+});
+
 test('ambiguous branch checkouts are excluded instead of choosing an arbitrary path', () => {
   const duplicate=structuredClone(repos); duplicate[0].worktrees.push({path:'/other/a',branch:'feature'});
   const group=featureWorkspaces(project,duplicate).find(w=>w.id==='branch:feature');

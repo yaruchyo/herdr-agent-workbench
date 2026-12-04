@@ -44,11 +44,13 @@ export function featureWorkspaces(project,repositories=[],registered=[]) {
 export function workspaceSelection(project,inventory,registered,selections,filters) {
   const repos=inventory?.[project?.id]?.repositories||[];
   const checkouts=checkoutWorkspaces(project,repos,registered?.[project?.id]||[]);
-  const all=[...checkouts,...featureWorkspaces(project,repos,registered?.[project?.id]||[])];
   const saved=selections?.[project?.id];
+  let selected=checkouts.find(w=>w.id===saved);
   // A vanished path selection must never silently route writes to another checkout.
-  const selected=all.find(w=>w.id===saved||saved==='main'&&w.id==='branch:main')||
-    (saved?.startsWith('checkout:')?{id:saved,name:'Unavailable worktree',members:[],missing:[],ambiguous:[],unavailable:true}:checkouts[0]);
+  if(!selected&&saved?.startsWith('checkout:'))selected={id:saved,name:'Unavailable worktree',members:[],missing:[],ambiguous:[],unavailable:true};
+  // Branch workspaces scan every ref, so build them only for a saved branch selection.
+  if(!selected&&saved)selected=featureWorkspaces(project,repos,registered?.[project?.id]||[]).find(w=>w.id===saved||saved==='main'&&w.id==='branch:main');
+  selected||=checkouts[0];
   if(!selected)return null;
   const hidden=new Set(filters?.[project.id]?.hidden||[]);
   return {...selected,project:project.id,on:project.on||null,

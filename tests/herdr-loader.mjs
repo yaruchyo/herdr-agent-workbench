@@ -13,11 +13,22 @@ const source = `
   export const agents = () => globalThis.testHerdr.agents;
   export const knownAgents = (...args) => globalThis.testHerdr.knownAgents(...args);
   export const hc = (...args) => globalThis.testHerdr.hc(...args);
+  export const theme = () => ({});
+  export const checking = () => false;
+  export const nextCommand = () => new Promise(() => {});
+`;
+// Panel modules import these at load; tests call controller methods, not render.
+const ui = `
+  const none = () => { throw Error("Use the native fixture for rendering"); };
+  export const div = none, svg = none, PathBuilder = {}, View = class {};
+  export const h_flex = none, v_flex = none, h_resizable = none, v_resizable = none, resizable_panel = none,
+    v_virtual_list = none, InputState = {}, Input = {}, ScrollHandle = {}, Popup = {},
+    VirtualListScrollHandle = {}, Scrollbar = {}, TextareaState = {}, Textarea = {};
 `;
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'herdr') return {url:'data:text/javascript,'+encodeURIComponent(source),shortCircuit:true};
-    if (specifier === 'gpui-kit') return {url:'data:text/javascript,'+encodeURIComponent('export const div = () => { throw Error("Use the native fixture for rendering"); };'),shortCircuit:true};
+    if (specifier === 'gpui-kit' || specifier === 'gpui-base') return {url:'data:text/javascript,'+encodeURIComponent(ui),shortCircuit:true};
     return nextResolve(specifier,context);
   },
 });

@@ -65,9 +65,11 @@ export default class GitToolWindow extends View {
     put('git-column-widths',{left,right,revision});
   }
   refresh(cx){
+    // Clear the previous project's view before waiting for any running scan or Git operation.
+    const context=this.key();
+    if(context!==this.context){this.context=context;this.history=[];this.scans=[];this.groups=[];this.selectedBranch=null;this.checkoutMenu=null;this.checkoutChoice=null;this.dialog=null;this.actionError=null;this.error=null;this.detail=null;this.selectedCommit=null;this.commitFiles=[];this.diffText=null;this.diffRows=[];this.detailGeneration++;this.diffGeneration++;}
     if(this.loading||get('git-busy')){this.again=true;return;}
-    const p=workspaceProject(),context=this.key(),generation=++this.generation;
-    if(context!==this.context){this.context=context;this.history=[];this.scans=[];this.groups=[];this.selectedBranch=null;this.checkoutMenu=null;this.checkoutChoice=null;this.dialog=null;this.actionError=null;this.detail=null;this.selectedCommit=null;this.commitFiles=[];this.diffText=null;this.diffRows=[];this.detailGeneration++;this.diffGeneration++;}
+    const p=workspaceProject(),generation=++this.generation;
     const repositories=visibleRepositories(p,get('repositories'),get('git-filters'));
     this.loading=true;this.again=false;this.revision=get('refresh');
     cx.spawn(async cx=>{try{
@@ -254,6 +256,7 @@ export default class GitToolWindow extends View {
       if(e.arrow)out.push(div().absolute().left(x1-4).top(e.direction==='UP'?0:16).text_size(10).child(e.direction==='UP'?'⌃':'⌄'));return out;
     })).children(nodes.map(e=>div().absolute().left(x(e.position)-3).top(11).size(6).rounded(RADIUS.circle).bg(colors[Math.abs(e.color)%colors.length])));}
   render(cx){
+    if(!checking()&&this.context!==this.key())this.refresh(cx);
     const t=theme(),active=activeWorkspace();
     const columns=this.columnWidths();
     const refs={local:this.groups.filter(b=>b.kind==='local'),remote:this.groups.filter(b=>b.kind==='remote')};
