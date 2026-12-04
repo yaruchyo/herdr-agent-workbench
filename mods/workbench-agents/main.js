@@ -6,6 +6,7 @@ import { agents, terminals, panes, spaces, focused, layout, theme, shared, setSh
   run, props, nextCommand, checking, exec, window } from "herdr";
 import { agentRows, projectGroups, withProjects, closeAction, STATES, findNode } from "./model.js";
 import { createServices } from "./services.js";
+import { createAgentActions, FOLLOW_UP_ICON } from "./agent-actions.js";
 
 const KEY = "agent-workbench.";
 // One right-side container owns width and visibility; its stack children only
@@ -21,6 +22,14 @@ export default class WorkbenchAgents extends View {
     this.role = (input || props() || {}).role || "panel";
     if (this.role === "services") this.services = createServices({exec});
     if (this.role === "panel") { this.menu = null; this.menuFocus = cx.focus_handle(); }
+    if (this.role === "panel" || this.role === "rail") {
+      this.actions = createAgentActions({
+        readMarkers:() => shared(KEY + "agent-follow-ups"),
+        writeMarkers:value => { if (!checking()) setShared(KEY + "agent-follow-ups", value); },
+        findAgent:address => this.rows().find(a => a.address === address),
+        closeTerminal:row => this.closeTerminal(row),
+      });
+    }
     if (checking()) return;
     if (this.role === "services") {
       this.scan(cx);
@@ -155,6 +164,7 @@ export default class WorkbenchAgents extends View {
 
   row(a) {
     const t = theme(), on = focused()?.terminal === a.address;
+    const later = this.actions.isMarked(a.address) && (a.status === "idle" || a.status === "done");
     const status = STATES.find(s => s.id === a.status).label;
     const picture = a.program?.icon ? (a.program.tint ? svg(a.program.icon).size(14).text_color(t.muted) : image(a.program.icon).w(14).h(14)) : agentIcon(14).text_color(t.muted);
     return h_flex().id(`agent-${a.address}`).h(30).flex_none().px(8).gap(8).items_center().rounded(RADIUS.control)
@@ -163,7 +173,16 @@ export default class WorkbenchAgents extends View {
       .child(div().flex_none().child(picture))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(a.title))
       .child(h_flex().id(`status-${a.address}`).w(14).h(18).flex_none().items_center().justify_center()
-        .tooltip(status).child(this.statusIcon(a.status,t)));
+        .tooltip(later ? "Continue later" : status)
+        .child(later ? svg(FOLLOW_UP_ICON).size(13).text_color(t.muted) : this.statusIcon(a.status,t)));
+  }
+
+  menuItem(a, item, t) {
+    return h_flex().id(`${item.id}-${a.address}`).h(28).px(9).gap(8).items_center().rounded(RADIUS.control)
+      .text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover))
+      .on_click((_e, cx) => { cx.stop_propagation(); this.menu = null; item.run(); cx.notify(); })
+      .child(div().size(14).flex_none().when(Boolean(item.icon), e => e.child(svg(item.icon).size(14).text_color(t.muted))))
+      .child(item.label);
   }
 
   // Right-click (two-finger click) on a row: the same popup pattern as Worktrees.
@@ -171,14 +190,11 @@ export default class WorkbenchAgents extends View {
     const t = theme();
     const showMenu = (_e, cx) => { cx.stop_propagation(); this.menu = a.address; this.menuFocus.focus(); cx.notify(); };
     const dismiss = cx => { if (this.menu) { this.menu = null; cx.notify(); } };
-    const item = div().id(`delete-${a.address}`).h(28).px(9).flex().items_center().rounded(RADIUS.control)
-      .text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover))
-      .on_click((_e, cx) => { cx.stop_propagation(); this.menu = null; this.closeTerminal(a); cx.notify(); }).child("Delete");
-    const panel = v_flex().w(160).p(6).rounded(RADIUS.panel).bg(t.popover).border_1().border_color(t.border).shadow_lg()
+    const panel = v_flex().w(240).p(6).rounded(RADIUS.panel).bg(t.popover).border_1().border_color(t.border).shadow_lg()
       .text_size(12).track_focus(this.menuFocus)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_mouse_down_out((_e, cx) => dismiss(cx))
       .on_key_down((e, cx) => { if (e.key === "escape") { cx.stop_propagation(); dismiss(cx); } })
-      .child(item);
+      .children(this.actions.itemsFor(a).map(item => this.menuItem(a, item, t)));
     return Popup.new(`agent-menu-${a.address}`, element.on_mouse_down("right", showMenu))
       .w_full().flex_none().anchor("top_left").when(this.menu === a.address, e => e.content(panel));
   }
@@ -225,6 +241,7 @@ export default class WorkbenchAgents extends View {
     }
     const rows = this.rows();
     if (this.role === "rail" && !checking()) {
+      this.actions.syncStatus(terminals().filter(t => t.state === "live"));
       const node = findNode(layout(), "agents-panel");
       const context = {open:this.isOpen("agents"), size:node?.size, agents:rows.map(({address,title,status,project,projectId,pane,tab})=>({address,title,status,project,projectId,pane,tab}))};
       if (JSON.stringify(shared(KEY+"agents-context")) !== JSON.stringify(context)) setShared(KEY+"agents-context", context);

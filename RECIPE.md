@@ -47,6 +47,13 @@ Exact geometry lives in `ui/geometry.json`; semantic color roles are in `COLORS.
   distinct. Status changes keep the project/terminal ordering stable.
 - Agent clicks focus the existing terminal; background agents can open in peek.
   Closed projects are excluded from the workbench's Agents list.
+- Right-click an agent for **Continue later** / **Clear “Continue later”** and
+  **Delete**. A 13 px outline clock replaces the idle/completed status icon on
+  marked rows; running and needs-input indicators take priority in the same slot.
+  Opening a terminal or typing a draft retains the marker. Its next transition
+  into working clears it, including while the list is collapsed or showing Services.
+  Marking during a run waits for that run to end before the next working transition
+  clears it. Markers persist across window restarts; agents continue executing.
 - Keyboard bindings are scoped to `layout:agent-workbench`, `mod:workbench-git`,
   and `mod:workbench-files`. See `keys.json` for the exact mappings.
 
@@ -74,6 +81,16 @@ The mods use Herdr's live spaces, panes, agents, terminals, theme, and shared
 state. Actions use `run`, `exec`, and `hc`; state uses `setShared` and mod-local
 storage. Common UI modules are generated into each mod by
 `scripts/sync-workbench-ui.py`.
+
+Agents' `createAgentActions` factory owns follow-up markers and menu action
+definitions; the existing popup renders every item through one builder. Markers
+use `agent-workbench.agent-follow-ups`, keyed by full terminal address, via
+`shared` / `setShared`. Each entry records `waitingForIdle` so a marker created
+during a run survives that run. The rail feeds live terminal statuses into the
+factory's `syncStatus`; unknown/missing statuses retain the marker. Legacy boolean
+entries acquire their phase on the first known status. Explicit clearing or a new
+working cycle removes an entry; unused entries for ended terminals are retained.
+Delete delegates to the existing terminal-close path.
 
 Git and Python helpers read repositories and perform explicit Git operations.
 `file-actions.swift` builds the macOS file/clipboard/Trash helper. The standalone
