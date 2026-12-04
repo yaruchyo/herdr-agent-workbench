@@ -44,6 +44,8 @@ for mod in ['workbench-git', 'workbench-branches', 'workbench-worktrees']:
 for mod in ['workbench-git', 'workbench-branches', 'workbench-nav', 'workbench-files', 'workbench-worktrees']:
     for name in ['workspace-model.js', 'workspaces.js']:
         outputs[home / 'mods' / mod / name] = '// GENERATED from ui/' + name + '; run scripts/sync-workbench-ui.py after changes.\n' + (home / 'ui' / name).read_text()
+# Services maps managed services onto the selected checkout set.
+outputs[home / 'mods/workbench-agents/workspace-model.js'] = '// GENERATED from ui/workspace-model.js; run scripts/sync-workbench-ui.py after changes.\n' + (home / 'ui/workspace-model.js').read_text()
 outputs[home/'mods/workbench-branches/history-diff.js'] = '// GENERATED from workbench-git/diff.js; run scripts/sync-workbench-ui.py.\n' + (home/'mods/workbench-git/diff.js').read_text()
 outputs[home/'mods/workbench-agents/tab-drag.js'] = '// GENERATED from workbench-nav/tab-drag.js; run scripts/sync-workbench-ui.py.\n' + (home/'mods/workbench-nav/tab-drag.js').read_text()
 outputs[home/'mods/workbench-worktrees/repository-filter.js'] = '// GENERATED from workbench-branches/repository-filter.js; run scripts/sync-workbench-ui.py.\n' + (home/'mods/workbench-branches/repository-filter.js').read_text()
