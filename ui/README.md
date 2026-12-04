@@ -162,20 +162,25 @@ stack. Empty/starting states occupy that same surface. The outer `terminals`
 wrapper paints canvas only in its gutter; do not split the header and body into
 two separately colored panels. `railPadding()` reads the inner surface's gap.
 
-The single top bar uses layout ID `projects`, Navigation's `projects` role and
-`window_drag: true`. It replaces the separate window-titlebar and project rows.
-Its left 82 px reserves the native Mac traffic lights in windowed mode and holds
-matching custom controls in full screen. Project tabs fill the middle; an 18 px
-drag handle, Open/Reopen Project (+) and Settings sit at the right. Tab/control
-presses stop propagation so they do not drag the window. The top bar spans the
-window independently of the side rails and Agents panel.
+The header uses layout ID `projects`, Navigation's `projects` role and
+`window_drag: true`. Full screen has one 36 px row: custom window controls,
+project tabs, an 18 px drag handle, Open/Reopen Project (+) and Settings.
+Windowed mode has a 30 px title row with native controls, a wide draggable center
+and the same actions, then a 4 px gap and a 36 px project row. The lower row has
+46 px side insets, derived from rail width + rail gap + workspace outer inset.
+Tab/control presses and the lower windowed row stop window dragging. The same
+Navigation instance renders both arrangements; its existing deferred view sync
+resizes the header to 36/70 px from `window().fullscreen`, including on startup.
+Maximized windows still use two rows. A mode change cancels tab dragging and
+dismisses the project menu before its anchor moves.
 
 Compact window chrome is configured here: `titlebarHeight: 36`,
+`windowedTitlebarHeight: 30`, `headerRowGap: 4`,
 `projectTabHeight: 30`, `projectRowInset: 3`, and `projectTabGap: 6`. The project
 bar must fit tab height plus twice its inset (36 px). Project drag
 previews receive the same configured height, so they stay centered at any zoom.
-The sync script recenters native macOS traffic lights using root top padding +
-half the title-row height; windowed buttons keep their native appearance.
+The sync script centers native macOS traffic lights on the windowed title row
+(currently `[16,12]`); windowed buttons keep their native appearance.
 `window-controls.js` draws full-screen controls with theme ANSI red/yellow/green,
 14 px circles inside 22 px hit targets, left inset 8 px. The green control uses
 the native full-screen toggle. Yellow waits for native full-screen exit before

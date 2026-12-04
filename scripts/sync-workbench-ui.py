@@ -67,6 +67,8 @@ layout_text = re.sub(r'("radius"\s*:\s*)\d+(?:\.\d+)?',
                      lambda match: match[1] + str(radii['panel']), layout_text)
 chrome, tabs, workspace = geometry['chrome'], geometry['tabs'], geometry['workspace']
 header_height = tabs['height'] + 2 * tabs['inset']
+project_height = chrome['projectTabHeight'] + 2 * chrome['projectRowInset']
+windowed_header_height = chrome['windowedTitlebarHeight'] + chrome['headerRowGap'] + project_height
 if chrome['titlebarHeight'] < chrome['projectTabHeight'] + 2 * chrome['projectRowInset']:
     raise SystemExit('titlebarHeight must fit the project tabs and their vertical insets')
 if chrome['terminalHeaderHeight'] < header_height:
@@ -86,13 +88,13 @@ root_top = root_padding[0] if isinstance(root_padding, list) else root_padding
 # macOS traffic lights are 14 px high; keep their center on the title row's center.
 lights = layout_data.get('traffic_lights')
 if lights:
-    lights_y = root_top + (chrome['titlebarHeight'] - 14) / 2
+    lights_y = root_top + (chrome['windowedTitlebarHeight'] - 14) / 2
     if lights_y.is_integer():
         lights_y = int(lights_y)
     layout_text = re.sub(r'("traffic_lights"\s*:\s*)\[[^\]]*\]',
                          lambda match: match[1] + json.dumps([lights[0], lights_y]), layout_text, count=1)
 layout_fields = {
-    'projects': {'padding': 0, 'size': {'px': chrome['titlebarHeight']}},
+    'projects': {'padding': 0, 'size': {'px': windowed_header_height}},
     'terminals': {'padding': workspace['outerInset'], 'gap': chrome['dockGap']},
     # Center tabs in the entire region ending at the terminal viewport.
     'terminal-surface': {'gap': 0},
