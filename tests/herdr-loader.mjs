@@ -21,7 +21,7 @@ const source = `
   export const spaces = () => globalThis.testHerdr.spaces || [];
   export const panes = () => globalThis.testHerdr.panes || [];
   export const terminals = () => globalThis.testHerdr.terminals || [];
-  export const machines = () => [{name:null,layout:'ready'}];
+  export const machines = () => globalThis.testHerdr.machines || [{name:null,layout:'ready'}];
   export const focused = () => globalThis.testHerdr.focused || null;
   export const pickFolder = () => { throw Error('Unexpected folder picker in unit test'); };
   export const openOverlay = () => {};

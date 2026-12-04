@@ -34,7 +34,8 @@ export function buildProjects(locations, inventory, remembered=[], owners={}) {
     const info = own?.common ? own : sibling ? inventory[sibling.key] : own;
     const identity = info?.common || info?.root || item.cwd;
     if (!identity) continue;
-    const owner=remembered.find(p=>p.id===owners[item.tab]&&(p.on||null)===(item.on||null));
+    const owner=remembered.find(p=>p.id===owners[item.tab]&&(p.on||null)===(item.on||null)) ||
+      remembered.find(p=>(p.on||null)===(item.on||null)&&p.tabs.some(t=>t.tab===item.tab));
     const id = owner?.id||locationKey(item.on, identity);
     if (!result.has(id)) {
       const trees = info?.worktrees?.length ? info.worktrees : [{ path: info?.root || item.cwd, branch: "folder" }];

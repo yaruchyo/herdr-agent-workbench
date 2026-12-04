@@ -47,6 +47,9 @@ Herdr's app home.
 - Drag agent rows vertically within a project: neighboring rows move aside with
   the terminal tabs' magnetic spring motion. Release to save the shared tab order.
   Split-tab agents and helpers move together. Right-click offers **Close**.
+- Startup waits for live machine/session data before showing agent rows. Closed
+  projects are filtered even before pane mapping arrives; unavailable machines
+  keep their project metadata and show a connection notice.
 - **Your messages** below Agents follows the selected OpenCode chat. Drag the
   horizontal divider up/down to allocate space; Herdr remembers the sizing.
   Each compact row shows the message on the left and its time on the right.

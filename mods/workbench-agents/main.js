@@ -3,7 +3,7 @@ import { RADIUS, WORKSPACE, CHROME } from "./geometry.js";
 import { frostedSelection } from "./selection.js";
 import { h_flex, v_flex, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, layout, theme, shared, setShared,
-  run, props, nextCommand, checking, exec, window, settings } from "herdr";
+  run, props, nextCommand, checking, exec, window, settings, machines } from "herdr";
 import { agentRows, agentTabs, projectGroups, withProjects, closeAction, STATES, findNode } from "./model.js";
 import { createServices } from "./services.js";
 import { createAgentActions, FOLLOW_UP_ICON } from "./agent-actions.js";
@@ -98,7 +98,7 @@ export default class WorkbenchAgents extends View {
   }
 
   rows() {
-    return agentRows({agents:agents(), terminals:terminals(), panes:panes(), spaces:spaces(),
+    return agentRows({agents:agents(), terminals:terminals(), panes:panes(), spaces:spaces(), machines:machines(),
       catalog:shared(KEY + "catalog") || shared(KEY + "projects") || [],
       closedProjects:shared(KEY + "closed-projects") || [],terminalOwners:shared(KEY + "terminal-owners") || {}});
   }
@@ -336,7 +336,7 @@ export default class WorkbenchAgents extends View {
   }
 
   // Shared rounded list surface for both right-side panels.
-  listPanel(id, listId, groupPrefix, empty, groups, renderRow, footer = null, groupAction = null) {
+  listPanel(id, listId, groupPrefix, empty, groups, renderRow, footer = null, groupAction = null, notice = null) {
     const t = theme();
     return v_flex().id(id).size_full().min_h(0).p(WORKSPACE.outerInset).bg(t.canvas)
       .child(v_flex().flex_1().min_h(0).rounded(RADIUS.panel).overflow_hidden().bg(t.background)
@@ -346,7 +346,7 @@ export default class WorkbenchAgents extends View {
             .on_window_mouse_up('left',(event,cx)=>this.finishDrag(event,cx))
             .on_scroll_wheel((_event,cx)=>{this.agentBounds=null;if(this.drag)cx.notify();})
             .on_size_change((_size,cx)=>this.cancelDrag(cx)))
-          .when(!groups.length, e=>e.child(div().px(8).py(9).text_size(12).text_color(t.muted).child(empty)))
+          .when(Boolean(notice)||!groups.length, e=>e.child(div().px(8).py(9).text_size(12).text_color(t.muted).child(notice||empty)))
           .children(groups.flatMap((group,index) => [
             h_flex().id(`${groupPrefix}-${group.id}`).h(26).flex_none().px(8).mt(index?8:0).gap(6).items_center()
               .tooltip(`${group.name}${group.machine ? ` · ${group.machine}` : ""}`)
@@ -500,11 +500,14 @@ export default class WorkbenchAgents extends View {
       if (!shared(KEY+'move-terminal-request') || JSON.stringify(project?.tabs.map(t=>t.tab))!==JSON.stringify(this.landing.fullOrder))
         this.landing=null;
     }
-    const groups = withProjects(projectGroups(rows), shared(KEY + "projects") || []);
+    const connections=machines();
+    const groups = withProjects(projectGroups(rows), shared(KEY + "projects") || [], shared(KEY+'closed-projects')||[], connections);
+    const notice=!connections.length||connections.some(m=>m.layout==='loading')?'Loading agents…':
+      connections.some(m=>m.layout==='unavailable')?'Some machines are unavailable':null;
     // A menu whose terminal has gone is dropped rather than retargeted.
     if (this.menu && !rows.some(a => a.address === this.menu)) this.menu = null;
     return this.listPanel("global-agents", "agents-list", "agent-project", "No open projects", groups, a => this.withMenu(a, this.row(a)), null,
-      group => this.iconButton(`new-terminal-${group.id}`, "+", `New terminal in ${group.name}`, () => this.newTerminal(group.id)))
+      group => this.iconButton(`new-terminal-${group.id}`, "+", `New terminal in ${group.name}`, () => this.newTerminal(group.id)), notice)
       .relative().on_mouse_down("right", (event, cx) => this.contextMenu.position(event, cx))
       .track_focus(this.menuFocus)
       .on_key_down((event,cx) => { if (event.key === "escape" && this.drag) { this.cancelDrag(cx); cx.stop_propagation(); } })

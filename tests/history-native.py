@@ -93,6 +93,8 @@ def main():
             print('History native:',name)
         for name, body in {
             'agents': '',
+            'startup-loading': "setShared('fixture-machines',[{name:null,layout:'loading'}]);this.fixtureRows=[];",
+            'startup-unavailable': "setShared('fixture-machines',[{name:null,layout:'unavailable'}]);this.fixtureRows=[];",
             'magnetic-drag': 'this.begin(cx);',
             'magnetic-landing': "this.begin(cx);this.finishDrag({position:{x:150,y:210},button:'left'},cx);",
             'close-menu': "this.menu='one';",

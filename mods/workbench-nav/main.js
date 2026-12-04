@@ -56,9 +56,12 @@ export default class Navigation extends View {
   sync(cx) {
     this.reconcileFocus();
     if (this.busy) return;
-    const locations = tabLocations(spaces(), panes());
+    const ready=new Set(machines().filter(m=>m.layout==='ready').map(m=>m.name||null));
+    const locations = tabLocations(spaces(), panes()).filter(t=>ready.has(t.on||null));
     const signature = JSON.stringify(locations.map(({key,tab,space}) => [key,tab,space]));
     if (get("git-busy")) return;
+    // Known sessions are usable immediately; Git only refines their metadata.
+    if(signature!==this.signature)this.publish(locations,signature);
     if (this.revision !== get("refresh")) { this.revision=get("refresh"); this.checked={}; }
     const due = [...new Map(locations.filter(x => x.cwd).map(x => [x.key,x])).values()]
       .filter(x => !(x.key in this.inventory) || Date.now() - (this.checked[x.key] || 0) > 30000);
@@ -82,14 +85,23 @@ export default class Navigation extends View {
             } catch(error) { this.discoveryError = String(error); }
             this.checked[item.key] = Date.now();
         });
-        this.publish(tabLocations(spaces(),panes()), signature);
+        this.publish(tabLocations(spaces(),panes()));
         this.reconcileFocus();
       } finally { this.busy = false; cx.notify(); }
     });
   }
 
   publish(locations, signature) {
-    const catalog=projectCatalog(buildProjects(locations,this.inventory,get("catalog")||[],get("terminal-owners")||{}),get("catalog")||get("projects")||[],get("tab-order")||{},get("project-order")||[]);
+    const remembered=get('catalog')||get('projects')||[];
+    const ready=new Set(machines().filter(m=>m.layout==='ready').map(m=>m.name||null));
+    const live=new Set(spaces().flatMap(s=>s.tabs.map(t=>t.id)));
+    locations=locations.filter(t=>ready.has(t.on||null)&&live.has(t.tab));
+    signature=JSON.stringify(locations.map(({key,tab,space})=>[key,tab,space]));
+    const known=locations.filter(t=>this.inventory[t.key]||remembered.some(p=>p.tabs.some(tab=>tab.tab===t.tab)));
+    const discovered=buildProjects(known,this.inventory,remembered,get('terminal-owners')||{});
+    // An unavailable/loading machine has not supplied authoritative absences.
+    discovered.push(...remembered.filter(p=>!ready.has(p.on||null)));
+    const catalog=projectCatalog(discovered,remembered,get('tab-order')||{},get('project-order')||[]);
     put("catalog",catalog);
     const closed=new Set(get("closed-projects")||[]);
     const projects = catalog.filter(p=>!closed.has(p.id));
@@ -121,11 +133,14 @@ export default class Navigation extends View {
     }
     const select=(id,child)=>{
       const node=findNode(root,id);
+      const pending=this.viewTargets[id];
+      if(node?.active===pending)delete this.viewTargets[id];
       // A previous select may still be queued even when layout() currently
       // matches the newest target. Supersede that command as well.
-      if(node&&(node.active!==child||(this.viewTargets[id]&&this.viewTargets[id]!==child)))
+      if(node&&(node.active!==child||(pending&&pending!==child))&&pending!==child) {
         run("layout.select",{stack:id,child});
-      this.viewTargets[id]=child;
+        this.viewTargets[id]=child;
+      }
     };
     const workspace=project?"workspace":"welcome";
     select("workspace-view",workspace);
@@ -145,7 +160,8 @@ export default class Navigation extends View {
       const exists=project?.id===pending.project && project.tabs.some(t=>t.tab===pending.tab) &&
         spaces().some(s=>s.id===pending.space && s.tabs.some(t=>t.id===pending.tab));
       const arrived=focus?.tab===pending.tab && (!pending.pane || focus?.pane===pending.pane);
-      if(!exists || arrived || Date.now()-pending.at>5000) {
+      const ready=machines().some(m=>(m.name||null)===(project?.on||null)&&m.layout==='ready');
+      if((!exists&&ready) || arrived || Date.now()-pending.at>5000) {
         put("terminal-selection",null);
         // Invalid destinations must not pull us back into the previous project.
         this.focusedTab=focus?.tab;
@@ -157,6 +173,13 @@ export default class Navigation extends View {
 
   queueFocusSync(cx) {
     if(this.focusSync)return;
+    // Titles, status spinners and terminal output do not change selection.
+    // Reconcile on structural/focus changes, rather than every native redraw.
+    const focus=focused(), signature=JSON.stringify([focus?.space,focus?.tab,focus?.pane,window()?.fullscreen,
+      machines(),spaces().map(s=>[s.id,s.tabs.map(t=>t.id)]),get('project'),get('closed-projects'),
+      (get('projects')||[]).map(p=>[p.id,p.tabs.map(t=>t.tab)]),get('terminal-selection'),get('terminal-creations'),get('git-busy')]);
+    if(signature===this.focusSignature)return;
+    this.focusSignature=signature;
     // Run after queued native selection commands. Live focus/model renders
     // trigger this even while slow Git discovery owns the background worker.
     this.focusSync=cx.timer.after(0,()=>{
@@ -856,11 +879,15 @@ export default class Navigation extends View {
         this.cancelDrag(cx);this.projectMenu=false;this.stripBounds=null;this.stripSize=null;
       }
       this.fullscreen=fullscreen;
-      const projects=get("projects")||[];
+      const connections=machines(),closed=new Set(get('closed-projects')||[]);
+      const settled=new Set(connections.filter(m=>m.layout!=='loading').map(m=>m.name||null));
+      const projects=(get("projects")||[]).filter(p=>!closed.has(p.id)&&settled.has(p.on||null));
+      const loading=!connections.length||connections.some(m=>m.layout==='loading');
       const recent=(get("catalog")||[]).filter(p=>(get("closed-projects")||[]).includes(p.id));
       const trigger=this.button("project-add",icon("add"),"Open / reopen project",cx=>{this.projectMenu=!this.projectMenu;this.handle.focus();cx.notify();});
       const strip=this.tabStrip(projects,(p,preview,measure)=>this.projectTab(p,preview,measure))
-        .when(!projects.length,e=>e.child(div().text_size(12).text_color(t.dim).child(this.busy?"Discovering projects…":"Open a project with +")));
+        .when(!projects.length,e=>e.child(div().text_size(12).text_color(t.dim).child(loading?'Loading projects…':
+          connections.some(m=>m.layout==='unavailable')?'Machine unavailable':this.busy?"Discovering projects…":"Open a project with +")));
       // The layout owns window dragging in the strip's gaps and the explicit
       // handle. Tabs and buttons consume presses before they reach that region.
       const bar=h_flex().id("workbench-titlebar").w_full().h(fullscreen?CHROME.titlebarHeight:CHROME.windowedTitlebarHeight)
@@ -904,9 +931,10 @@ export default class Navigation extends View {
     }
     if(this.role==="terminals") {
       const sp=spaces(), ps=panes();
+      const ready=machines().some(m=>(m.name||null)===(project?.on||null)&&m.layout==='ready');
       return v_flex().id("terminal-tabs-panel").size_full().min_w(0).px(CHROME.panelInset).justify_center().rounded(RADIUS.panel).bg(t.background)
         .child(tabBar("terminal-tabs-header",t).relative().top(CHROME.terminalTabOffsetY)
-        .child(this.tabStrip(this.liveTerminalTabs(project,sp),(item,preview,measure)=>this.terminalTab(item,project,sp,ps,preview,measure),
+        .child(this.tabStrip(ready?this.liveTerminalTabs(project,sp):[],(item,preview,measure)=>this.terminalTab(item,project,sp,ps,preview,measure),
           this.button("terminal-new",icon("add"),`New terminal in ${review?.branch||"selected worktree"}`,()=>this.newTerminal()).h(TABS.height)))
         .child(this.button("terminal-split",icon("diff"),"Split Right",()=>run("pane.split",{direction:"right"})))
         .child(this.button("terminal-hide",icon("hide"),"Hide Terminal",()=>this.hideDock())));

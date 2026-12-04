@@ -66,6 +66,14 @@ stay mounted through drag, queued save, cancel and release. A muted vertical lin
 marks the landing slot. Scroll offsets and per-project bounds are independent of
 the moving rows; shell-only tabs do not create phantom slots.
 
+Startup uses `machines().layout` for layout readiness and positive terminal liveness
+separately. Core `herdr.tab` labels are qualified by machine before ownership lookup.
+Agents defers tab-bound rows until their tab and project resolve; closed projects
+are filtered before rendering headings. Navigation preserves saved ownership while
+Git discovery refines metadata, retains unavailable-machine tabs, and rechecks live
+tabs before publishing async results. Focus sync is coalesced by structural state;
+repeated native redraws do not queue reconciliation or duplicate layout commands.
+
 The outer header paints the same dark background as its panel. Nested file-tab scroll strips
 and inactive tabs are transparent; active controls use dark frosted `selected` gray and inactive hover uses
 the subtler `hover` gray, with rounded 13 px fills. This prevents a square inner surface from concealing a header's corners,
