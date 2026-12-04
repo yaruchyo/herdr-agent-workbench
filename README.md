@@ -44,6 +44,9 @@ Herdr's app home.
 - Commit uses 150-row pages for large change trees too. Filtering, Shift-selection,
   folder checkboxes, staged counts and commits still use the full change set.
 - Toggle the Agents panel with the chat-bubbles icon on the right.
+- Drag agent rows vertically within a project: neighboring rows move aside with
+  the terminal tabs' magnetic spring motion. Release to save the shared tab order.
+  Split-tab agents and helpers move together. Right-click offers **Close**.
 - **Your messages** below Agents follows the selected OpenCode chat. Drag the
   horizontal divider up/down to allocate space; Herdr remembers the sizing.
   Each compact row shows the message on the left and its time on the right.
@@ -100,7 +103,9 @@ inside OpenCode. Live events refresh delivered user messages; pending prompts
 appear after delivery. Pages contain up to 50 user messages. The list follows
 new messages when already at its bottom and retains the reading position while
 browsing. Reverted history is refreshed authoritatively. An unavailable agent
-or disconnected companion shows a message with a refresh control.
+or disconnected companion shows a message and retries automatically while the
+panel is open. The compact header shows only **Your messages**; history updates
+through the companion's existing event watch.
 
 Runtime registration metadata and local sockets live in `~/.cache/herdr-history`;
 transcripts are fetched on demand and are not saved in Herdr shared state. The

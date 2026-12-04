@@ -42,9 +42,10 @@ test('markers survive view recreation, title/status changes and temporarily hidd
   assert.deepEqual(state.markers,{});
 });
 
-test('disappeared targets ignore menu actions; Delete uses the current terminal target', () => {
+test('disappeared targets ignore menu actions; Close uses the current terminal target', () => {
   const {actions,state}=fixture();
   const mark=item(actions,'t1'), remove=item(actions,'t1','delete');
+  assert.equal(remove.label,'Close');
   state.rows=state.rows.filter(row=>row.address!=='t1');
   mark.run(); remove.run();
   assert.equal(state.writes,0);

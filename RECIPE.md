@@ -40,6 +40,11 @@ Exact geometry lives in `ui/geometry.json`; semantic color roles are in `COLORS.
   reuses its sessions. Closing a project hides it while terminals keep running.
 - Project and terminal tabs reorder by dragging, with native spring motion.
   The + next to terminals starts a shell in the selected checkout.
+- Drag an agent row vertically within its project. The same `TabDrag` magnetic
+  targets and shared `tabMotion` springs move the dragged row and its neighbors;
+  a muted vertical line marks the destination. Release uses Navigation's existing
+  move/save operation. Split-tab agents and background helpers move together.
+  Shell-only tabs occupy no sidebar space. Both lists share the saved tab order.
 - The editor retains open files, supports split groups and Markdown modes, and
   saves local edits automatically. External edit conflicts retain the buffer.
 - File-tree context menus support rename, copy, paste, duplicate, and macOS Trash.
@@ -58,7 +63,7 @@ Exact geometry lives in `ui/geometry.json`; semantic color roles are in `COLORS.
   the host's Timeline commands and checks captured terminal/session identities.
   New messages follow at the bottom; browsing earlier messages keeps its anchor.
 - Right-click an agent for **Continue later** / **Clear “Continue later”** and
-  **Delete**. A 13 px outline clock replaces the idle/completed status icon on
+  **Close**. A 13 px outline clock replaces the idle/completed status icon on
   marked rows; running and needs-input indicators take priority in the same slot.
   Opening a terminal or typing a draft retains the marker. Its next transition
   into working clears it, including while the list is collapsed or showing Services.

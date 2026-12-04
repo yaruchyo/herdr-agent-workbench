@@ -6,7 +6,8 @@ import { h_flex, v_flex, ScrollHandle, Popup } from "gpui-base";
 import { spaces, machines, panes, focused, theme, shared, setShared, props, exec, run, pickFolder,
   nextCommand, window, checking, openOverlay, layout, settings, appHome, notify } from "herdr";
 import { basename, tabLocations, buildProjects, reviewFor, terminalLabel, parseWorktrees, locationKey, orderedTabs, reorderTabs, projectCatalog, orderedProjects, projectOrder } from "./model.js";
-import { TabDrag, tabSlots, TAB_MOTION, RailDrag, railItems, RAIL_METRICS, railHeight, railTopPadding } from "./tab-drag.js";
+import { TabDrag, tabSlots, RailDrag, railItems, RAIL_METRICS, railHeight, railTopPadding } from "./tab-drag.js";
+import { tabMotion } from "./tab-motion.js";
 import { RepositoryDiscovery } from "./repository-discovery.js";
 import { workspaceLocation } from "./workspaces.js";
 import { WindowControls } from "./window-controls.js";
@@ -36,6 +37,7 @@ export default class Navigation extends View {
       put("terminal-creations",[]);
       put("project-opening",null);
       put("project-picker-open",false);
+      put("move-terminal-request",null);
       this.focusedTab=focused()?.tab;
       // Seed discovery on hot reload/restart so a closed project's provisional
       // folder identity cannot briefly reopen it before Git discovery finishes.
@@ -465,6 +467,7 @@ export default class Navigation extends View {
 
   moveTerminal(projectId,from,target,after=false) {
     const project=(get("projects")||[]).find(p=>p.id===projectId);if(!project)return;
+    if(from===target||![from,target].every(id=>this.liveTerminalTabs(project).some(tab=>tab.tab===id)))return;
     const order=reorderTabs(project.tabs,from,target,after);
     this.saveTerminalOrder(projectId,order);
   }
@@ -603,6 +606,12 @@ export default class Navigation extends View {
   command(command,cx) {
     const id=command.split(".").pop();
     if(id==="git" || id==="files") this.mode(id);
+    else if(id==="move-terminal") {
+      const request=get("move-terminal-request");put("move-terminal-request",null);
+      const project=(get("projects")||[]).find(p=>p.id===request?.project);
+      if(project&&JSON.stringify(project.tabs.map(t=>t.tab))===JSON.stringify(request.order))
+        this.moveTerminal(project.id,request.from,request.target,request.after);
+    }
     else if(id==="open-agent") { const address=get("open-agent-request");put("open-agent-request",null);this.openAgent(address); }
     else if(id==="close-project")this.closeProject(get("project"));
     else if(id==="reopen-project")this.reopenProject((get("closed-projects")||[]).at(-1));
@@ -680,14 +689,6 @@ export default class Navigation extends View {
         ()=>this.closeTerminal(item,project),cx=>this.cancelDrag(cx),preview||measure));
   }
 
-  tabMotion({id,left,top,width,height,held=false,child}) {
-    const policy=held?TAB_MOTION.follow:TAB_MOTION.settle;
-    return h_flex().id(id).absolute().left(left).top(top).h(height)
-      .spring('left',policy).spring('top',policy).opacity(1)
-      .when(Number.isFinite(width),e=>e.w(width).spring('width',TAB_MOTION.settle))
-      .child(child);
-  }
-
   tabStrip(items,draw,tail=null) {
     const projects=this.role==="projects",drag=this.drag?.active?this.drag:null;
     const key=item=>projects?item.id:item.tab,byId=new Map(items.map(item=>[key(item),item]));
@@ -732,10 +733,10 @@ export default class Navigation extends View {
       .when(Boolean(tail),e=>e.child(div().id('tab-tail-slot').w(this.tailWidth||28).h(height).flex_none()))
       .children(painted.map(slot=>{
         const held=drag?.id===slot.id;
-        return this.tabMotion({id:`tab-motion-${slot.id}`,left:held?drag.left:slot.left,top:held?drag.top:top,
+        return tabMotion({id:`tab-motion-${slot.id}`,left:held?drag.left:slot.left,top:held?drag.top:top,
           width:slot.width,height,held,child:draw(byId.get(slot.id),held,false).w_full().min_w(0)});
       }))
-      .when(Boolean(tail),e=>e.child(this.tabMotion({id:'tab-tail-motion',left:slots.length?slots.at(-1).left+slots.at(-1).width+gap:0,
+      .when(Boolean(tail),e=>e.child(tabMotion({id:'tab-tail-motion',left:slots.length?slots.at(-1).left+slots.at(-1).width+gap:0,
         top,height,child:tail.on_size_change((size,cx)=>{
           const width=size.width/(settings().zoom||1);
           if(Math.abs((this.tailWidth||28)-width)>0.1){this.tailWidth=width;cx.notify();}

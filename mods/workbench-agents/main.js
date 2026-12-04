@@ -1,10 +1,10 @@
 import { View, div, svg, image } from "gpui-kit";
 import { RADIUS, WORKSPACE, CHROME } from "./geometry.js";
 import { frostedSelection } from "./selection.js";
-import { h_flex, v_flex, VirtualListScrollHandle } from "gpui-base";
+import { h_flex, v_flex, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, layout, theme, shared, setShared,
-  run, props, nextCommand, checking, exec, window } from "herdr";
-import { agentRows, projectGroups, withProjects, closeAction, STATES, findNode } from "./model.js";
+  run, props, nextCommand, checking, exec, window, settings } from "herdr";
+import { agentRows, agentTabs, projectGroups, withProjects, closeAction, STATES, findNode } from "./model.js";
 import { createServices } from "./services.js";
 import { createAgentActions, FOLLOW_UP_ICON } from "./agent-actions.js";
 import { createContextMenu } from "./context-menu.js";
@@ -12,6 +12,8 @@ import { createHistory } from "./history.js";
 import { historyTarget } from "./history-model.js";
 import { historyRequest, watchHistory } from "./history-client.js";
 import { historyView } from "./history-view.js";
+import { TabDrag, tabSlots } from "./tab-drag.js";
+import { tabMotion } from "./tab-motion.js";
 
 const KEY = "agent-workbench.";
 // One right-side container owns width and visibility; its stack children only
@@ -31,7 +33,10 @@ export default class WorkbenchAgents extends View {
       this.historyWatchGeneration = 0;
     }
     if (this.role === "services") this.services = createServices({exec});
-    if (this.role === "panel") { this.menu = null; this.menuFocus = cx.focus_handle(); this.contextMenu = createContextMenu(WORKSPACE.outerInset); }
+    if (this.role === "panel") {
+      this.menu = null; this.menuFocus = cx.focus_handle(); this.contextMenu = createContextMenu(WORKSPACE.outerInset);
+      this.agentScroll = ScrollHandle.new();
+    }
     if (this.role === "panel" || this.role === "rail") {
       this.actions = createAgentActions({
         readMarkers:() => shared(KEY + "agent-follow-ups"),
@@ -143,6 +148,98 @@ export default class WorkbenchAgents extends View {
     run("workbench-nav.new-in-project");
   }
 
+  startDrag(row, event, cx) {
+    this.cancelDrag(cx); this.dragged = false; this.menu = null;
+    const project = (shared(KEY + "projects") || []).find(p => p.id === row.projectId);
+    if (!row.pane || !project?.tabs.some(t => t.tab === row.tab) || !event.bounds || !event.local_position) return;
+    const rows = this.rows(), blocks = agentTabs(rows.filter(a=>a.projectId===project.id)).filter(b=>b.tab);
+    const ids = blocks.map(b=>b.id), heights = Object.fromEntries(blocks.map(b=>[b.id,b.members.length*CHROME.historyRowHeight]));
+    const slot = tabSlots(ids,heights,0).find(s=>s.id===row.tab);
+    if (!slot) return;
+    cx.stop_propagation();
+    const zoom = settings().zoom || 1;
+    const member = blocks.find(b=>b.id===row.tab).members.findIndex(a=>a.address===row.address)*CHROME.historyRowHeight;
+    const origin=this.agentBounds?.[project.id];
+    const bounds = {x:origin?.x??event.bounds.x,y:origin?.y??event.bounds.y-(slot.left+member)*zoom,
+      width:event.bounds.width,height:blocks.reduce((sum,b)=>sum+heights[b.id],0)*zoom};
+    this.drag = new TabDrag({axis:'vertical',kind:'agents',id:row.tab,project:project.id,ids,widths:heights,gap:0,zoom,
+      position:event.position,grab:{x:event.local_position.x/zoom,y:event.local_position.y/zoom+member},
+      bounds,itemHeight:bounds.width/zoom});
+    Object.assign(this.drag,{address:row.address,fullOrder:project.tabs.map(t=>t.tab),
+      rows:rows.map(a=>a.address),scroll:this.agentScroll.offset().y,origin:bounds,focus:focused()});
+  }
+
+  validDrag() {
+    if (!this.drag) return false;
+    const drag=this.drag, rows=this.rows(), project=(shared(KEY+'projects')||[]).find(p=>p.id===drag.project);
+    const blocks=agentTabs(rows.filter(a=>a.projectId===drag.project)).filter(b=>b.tab);
+    return this.isOpen('agents') && window()?.active!==false &&
+      drag.matches(blocks.map(b=>b.id),drag.project,settings().zoom||1) &&
+      blocks.every(b=>b.members.length*CHROME.historyRowHeight===drag.widths[b.id]) &&
+      JSON.stringify(project?.tabs.map(t=>t.tab))===JSON.stringify(drag.fullOrder) &&
+      JSON.stringify(rows.map(a=>a.address))===JSON.stringify(drag.rows) &&
+      rows.some(a=>a.address===drag.address&&a.tab===drag.id&&a.pane);
+  }
+
+  updateDrag(event, cx) {
+    if (!this.drag) return;
+    if ((event.pressed_button!=="left"&&event.button!=="left") || !this.validDrag()) { this.cancelDrag(cx); return; }
+    const drag=this.drag, wasActive=drag.active;
+    const bounds={...drag.origin,y:drag.origin.y+(drag.scroll-this.agentScroll.offset().y)*drag.zoom};
+    const p=event.position,v=event.bounds;
+    // The event belongs to the scroll viewport, never to a moving row.
+    if (v && (p.x<v.x||p.x>v.x+v.width||p.y<v.y||p.y>v.y+v.height)) {
+      drag.valid=false;cx.notify();return;
+    }
+    drag.update(p,bounds);
+    if (drag.active&&!wasActive) { this.dragged=true;this.menuFocus.focus();this.topAgent=drag.address; }
+    if (drag.active) cx.notify();
+  }
+
+  cancelDrag(cx) {
+    const drag = this.drag; this.drag = null;
+    if (drag?.active && window()?.active!==false && this.menuFocus.is_focused() &&
+      focused()?.terminal===drag.focus?.terminal && drag.focus?.pane)
+      run('pane.focus',{pane:drag.focus.pane});
+    if (drag) cx.notify();
+  }
+
+  finishDrag(event, cx) {
+    this.updateDrag(event,cx);
+    const drag=this.drag;
+    if (!drag) return;
+    if (drag.active && drag.valid && drag.order.some((id,i)=>id!==drag.original[i])) {
+      const index=drag.order.indexOf(drag.id);
+      setShared(KEY + "move-terminal-request", { project: drag.project, from: drag.id,
+        target:drag.order[index>0?index-1:1],after:index>0,order:drag.fullOrder });
+      run("workbench-nav.move-terminal");
+      // Keep the preview until Navigation publishes the order, avoiding a snap
+      // back to the old slots between release and its queued command.
+      this.landing={project:drag.project,order:drag.order,fullOrder:drag.fullOrder};
+    }
+    this.cancelDrag(cx);
+  }
+
+  agentStrip(group, renderRow) {
+    const blocks=agentTabs(group.members), byId=new Map(blocks.map(b=>[b.id,b]));
+    const movable=blocks.filter(b=>b.tab), ids=movable.map(b=>b.id);
+    const heights=Object.fromEntries(blocks.map(b=>[b.id,b.members.length*CHROME.historyRowHeight]));
+    const drag=this.drag?.active&&this.drag.project===group.id?this.drag:null;
+    const landing=this.landing?.project===group.id?this.landing:null;
+    const order=[...(drag?.order||landing?.order||ids),...blocks.filter(b=>!b.tab).map(b=>b.id)].filter(id=>byId.has(id));
+    const slots=tabSlots(order,heights,0), topId=drag?.id||blocks.find(b=>b.members.some(a=>a.address===this.topAgent))?.id;
+    const painted=[...slots.filter(s=>s.id!==topId),...slots.filter(s=>s.id===topId)];
+    return div().id(`agent-strip-${group.id}`).relative().w_full().flex_none()
+      .h(group.members.length*CHROME.historyRowHeight)
+      .on_window_mouse_move(event=>{ (this.agentBounds||={})[group.id]=event.bounds; })
+      .children(painted.flatMap(slot=>byId.get(slot.id).members.map((a,index)=>tabMotion({
+        id:`agent-motion-${a.address}`,left:0,top:(drag?.id===slot.id?drag.left:slot.left)+index*CHROME.historyRowHeight,
+        height:CHROME.historyRowHeight,held:drag?.id===slot.id,fill:true,child:renderRow(a).w_full().min_w(0),
+      }))))
+      .when(Boolean(drag?.valid),e=>e.child(div().id('agent-insertion').absolute().left(0).w(2)
+        .top(slots.find(s=>s.id===drag.id).left).h(heights[drag.id]).bg(theme().muted)));
+  }
+
   // Not named close(): Herdr calls a view's close() when its block goes away.
   closeTerminal(row) {
     // Re-read so a stale row never closes a terminal that has since moved.
@@ -189,9 +286,10 @@ export default class WorkbenchAgents extends View {
     const later = this.actions.isMarked(a.address) && (a.status === "idle" || a.status === "done");
     const status = STATES.find(s => s.id === a.status).label;
     const picture = a.program?.icon ? (a.program.tint ? svg(a.program.icon).size(14).text_color(t.muted) : image(a.program.icon).w(14).h(14)) : agentIcon(14).text_color(t.muted);
-    return h_flex().id(`agent-${a.address}`).h(30).flex_none().px(8).gap(8).items_center().rounded(RADIUS.control)
+    return h_flex().id(`agent-${a.address}`).h(CHROME.historyRowHeight).flex_none().px(8).gap(8).items_center().rounded(RADIUS.control)
       .bg(on?t.selected:t.background).hover(e => e.bg(on?t.selected:t.hover)).cursor_pointer()
-      .on_click(() => this.open(a))
+      .on_mouse_down("left", (event,cx) => this.startDrag(a,event,cx))
+      .on_click(() => { if (!this.dragged) this.open(a); })
       .child(div().flex_none().child(picture))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(a.title))
       .child(h_flex().id(`status-${a.address}`).w(14).h(18).flex_none().items_center().justify_center()
@@ -209,7 +307,7 @@ export default class WorkbenchAgents extends View {
 
   // Right-click (two-finger click) on a row; the panel root places the menu.
   withMenu(a, element) {
-    return element.on_mouse_down("right", (event, cx) => { this.menu = a.address; this.contextMenu.open(event); this.menuFocus.focus(); cx.notify(); });
+    return element.on_mouse_down("right", (event, cx) => { this.cancelDrag(cx); this.menu = a.address; this.contextMenu.open(event); this.menuFocus.focus(); cx.notify(); });
   }
 
   agentMenu(a) {
@@ -243,6 +341,11 @@ export default class WorkbenchAgents extends View {
     return v_flex().id(id).size_full().min_h(0).p(WORKSPACE.outerInset).bg(t.canvas)
       .child(v_flex().flex_1().min_h(0).rounded(RADIUS.panel).overflow_hidden().bg(t.background)
         .child(v_flex().id(listId).flex_1().min_h(0).px(6).pt(4).pb(8).overflow_y_scrollbar()
+          .when(this.role==='panel',e=>e.track_scroll(this.agentScroll)
+            .on_window_mouse_move((event,cx)=>this.updateDrag(event,cx))
+            .on_window_mouse_up('left',(event,cx)=>this.finishDrag(event,cx))
+            .on_scroll_wheel((_event,cx)=>{this.agentBounds=null;if(this.drag)cx.notify();})
+            .on_size_change((_size,cx)=>this.cancelDrag(cx)))
           .when(!groups.length, e=>e.child(div().px(8).py(9).text_size(12).text_color(t.muted).child(empty)))
           .children(groups.flatMap((group,index) => [
             h_flex().id(`${groupPrefix}-${group.id}`).h(26).flex_none().px(8).mt(index?8:0).gap(6).items_center()
@@ -250,7 +353,7 @@ export default class WorkbenchAgents extends View {
               .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.muted).child(group.name))
               .when(Boolean(group.machine), e=>e.child(div().max_w(90).truncate().text_size(10).text_color(t.dim).child(group.machine)))
               .when(Boolean(groupAction && group.project), e=>e.child(groupAction(group))),
-            ...group.members.map(renderRow),
+            ...(this.role==='panel'?[this.agentStrip(group,renderRow)]:group.members.map(renderRow)),
           ])))
         .when(Boolean(footer), e => e.child(div().px(14).py(6).text_size(11).text_color(t.ansi1).truncate().tooltip(footer).child(footer))));
   }
@@ -278,14 +381,23 @@ export default class WorkbenchAgents extends View {
   }
 
   syncHistory(cx) {
+    if (checking() || this.historyClosed) return;
     const visible = this.isOpen("agents");
     if (!visible) {
       this.historyWatchGeneration++; this.historyWatch?.cancel(); this.historyWatching = false;
       this.historyWatchFailed = false;
+      this.historyRetry?.cancel(); this.historyRetry = null;
       return;
     }
     const target = historyTarget(this.rows(), shared(KEY + "history-terminal") || focused()?.terminal, terminals());
     if (this.history.select(target)) this.refreshHistory(cx);
+    // Retry failures only; normal updates continue through the folder watch.
+    if ((this.historyWatchFailed || this.history.state.stale && !this.history.state.loading) && !this.historyRetry)
+      this.historyRetry = cx.timer.after(SCAN_MS, cx => {
+        this.historyRetry = null; this.historyWatchFailed = false;
+        if (this.isOpen("agents") && this.history.state.stale) this.refreshHistory(cx);
+        this.syncHistory(cx);
+      });
     if (this.historyWatching || this.historyWatchFailed) return;
     this.historyWatching = true;
     const generation = ++this.historyWatchGeneration;
@@ -300,7 +412,9 @@ export default class WorkbenchAgents extends View {
           const registration = this.history.state.target?.registration;
           refresh = !registration || paths.some(path => path.endsWith("/" + registration) || path.endsWith("/herdr-history"));
         }
-      } catch (error) { this.historyWatchFailed = true; }
+      } catch (error) {
+        if (!this.historyClosed && generation === this.historyWatchGeneration) { this.historyWatchFailed = true; cx.notify(); }
+      }
       finally { if (generation === this.historyWatchGeneration) this.historyWatching = false; }
     });
   }
@@ -310,7 +424,10 @@ export default class WorkbenchAgents extends View {
       const navigation = this.history.navigate(id, target => this.activateHistory(target,cx));
       cx.notify();
       await navigation;
-      if (!this.historyClosed) cx.notify();
+      if (!this.historyClosed) {
+        if (this.history.state.stale) this.refreshHistory(cx);
+        cx.notify();
+      }
     });
   }
 
@@ -340,6 +457,8 @@ export default class WorkbenchAgents extends View {
   }
 
   close() {
+    this.drag = null; this.historyRetry?.cancel();
+    this.agentScroll?.release();
     this.menuFocus?.release?.();
     this.historyClosed = true; this.historyWatchGeneration++;
     this.historyWatch?.cancel(); this.history?.close(); this.historyScroll?.release();
@@ -355,7 +474,6 @@ export default class WorkbenchAgents extends View {
         if (JSON.stringify(shared(KEY + "history-context")) !== JSON.stringify(context)) setShared(KEY + "history-context",context);
       }
       return historyView({state:this.history.state, scroll:this.historyScroll,
-        refresh:cx => { this.historyWatchFailed = false; this.history.state.loaded = false; this.refreshHistory(cx); },
         more:cx => { if (!this.history.state.loading) this.refreshHistory(cx,true); },
         navigate:(id,cx) => this.jumpHistory(id,cx)}, theme());
     }
@@ -376,12 +494,20 @@ export default class WorkbenchAgents extends View {
       if (JSON.stringify(shared(KEY+"agents-context")) !== JSON.stringify(context)) setShared(KEY+"agents-context", context);
     }
     if (this.role === "rail") return this.rail(rows);
+    if (this.drag && !this.validDrag()) this.cancelDrag(cx);
+    if (this.landing) {
+      const project=(shared(KEY+'projects')||[]).find(p=>p.id===this.landing.project);
+      if (!shared(KEY+'move-terminal-request') || JSON.stringify(project?.tabs.map(t=>t.tab))!==JSON.stringify(this.landing.fullOrder))
+        this.landing=null;
+    }
     const groups = withProjects(projectGroups(rows), shared(KEY + "projects") || []);
     // A menu whose terminal has gone is dropped rather than retargeted.
     if (this.menu && !rows.some(a => a.address === this.menu)) this.menu = null;
     return this.listPanel("global-agents", "agents-list", "agent-project", "No open projects", groups, a => this.withMenu(a, this.row(a)), null,
       group => this.iconButton(`new-terminal-${group.id}`, "+", `New terminal in ${group.name}`, () => this.newTerminal(group.id)))
       .relative().on_mouse_down("right", (event, cx) => this.contextMenu.position(event, cx))
+      .track_focus(this.menuFocus)
+      .on_key_down((event,cx) => { if (event.key === "escape" && this.drag) { this.cancelDrag(cx); cx.stop_propagation(); } })
       .child(this.contextMenu.layer("agent-menu-popup", this.agentMenu(rows.find(a => a.address === this.menu))));
   }
 }

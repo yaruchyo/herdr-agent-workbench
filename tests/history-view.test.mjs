@@ -5,12 +5,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 let deferred=false;
-const renders=[],clicks=[];
+const renders=[],clicks=[],labels=[],ids=[];
 globalThis.historyViewFixture={
   element:()=>new Proxy({}, {get:(_target,name)=>(...args)=>{
     if(deferred && String(name).startsWith('on_'))throw Error('Handler inside deferred render');
     if(name==='when'){if(args[0])args[1](globalThis.historyViewFixture.element());}
     if(name==='on_item_click')clicks.push(args[0]);
+    if(name==='id')ids.push(args[0]);
+    if(name==='child'&&typeof args[0]==='string')labels.push(args[0]);
     return globalThis.historyViewFixture.element();
   }}),
   list:(id,count,size,key,render)=>{renders.push({count,key,render});return globalThis.historyViewFixture.element();},
@@ -25,7 +27,9 @@ const {historyView}=await import('../mods/workbench-agents/history-view.js');
 test('deferred rows render and list clicks retain the actual message identity',()=>{
   const selected=[];
   const rows=[{id:'one',created:1,detail:'First prompt',preview:'First prompt'},{id:'two',created:2,detail:'Second',preview:'Second'}];
-  historyView({state:{target:{registration:'x'},connection:{navigation:true},rows},scroll:{},refresh(){},more(){},navigate:id=>selected.push(id)},{});
+  historyView({state:{target:{registration:'x',title:'Duplicated chat title'},connection:{navigation:true,title:'Duplicated chat title'},rows},scroll:{},more(){},navigate:id=>selected.push(id)},{});
+  assert(labels.includes('Your messages'));assert(!labels.includes('Duplicated chat title'));
+  assert(!ids.includes('history-refresh'));
   deferred=true;
   assert.doesNotThrow(()=>renders[0].render({start:0,end:2}));
   deferred=false;

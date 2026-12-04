@@ -59,9 +59,9 @@ export function createHistory({request}) {
     try {
       const described = await request(target, {method:"describe"});
       if (state.epoch !== epoch || historyIdentity(described) !== historyIdentity(connection))
-        throw Error("The selected chat changed. Refresh history.");
+        throw Error("The selected chat changed. Updating history…");
       if (described.resetRevision !== connection.resetRevision)
-        throw Error("The conversation changed. Refresh history before jumping.");
+        throw Error("The conversation changed. Updating history…");
       if (await activate(target) === false) return;
       // Activation can reveal/resize a terminal asynchronously. A click on another
       // chat while that is happening must cancel this request before dispatch.
@@ -69,7 +69,7 @@ export function createHistory({request}) {
       await request(target, {method:"navigate", instance:connection.instance, sessionID:connection.sessionID,
         generation:connection.generation, messageID:id});
       if (state.epoch === epoch) state.selected = id;
-    } catch (error) { if (state.epoch === epoch) state.error = String(error.message || error); }
+    } catch (error) { if (state.epoch === epoch) { state.error = String(error.message || error); state.stale = true; } }
     finally { if (state.epoch === epoch) state.navigating = false; }
   };
   return {state, select, refresh, navigate, close:() => reset(null)};

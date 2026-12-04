@@ -84,6 +84,26 @@ export function projectGroups(rows) {
   return [...groups.values()];
 }
 
+// One terminal tab is one moving block, including split panes and background
+// helpers. Shell-only tabs have no sidebar block and remain in Navigation's order.
+export function agentTabs(rows) {
+  const byAddress = new Map(rows.map(row => [row.address, row])), groups = new Map();
+  for (const row of rows) {
+    let owner = row;
+    const seen = new Set();
+    while (!owner.tab && owner.parent && !seen.has(owner.address)) {
+      seen.add(owner.address);
+      const parent = byAddress.get(owner.parent);
+      if (!parent) break;
+      owner = parent;
+    }
+    const id = owner.tab || `agent:${owner.address}`;
+    if (!groups.has(id)) groups.set(id,{id,tab:owner.tab || null,members:[]});
+    groups.get(id).members.push(row);
+  }
+  return [...groups.values()];
+}
+
 // Every open project gets a heading (so its + stays reachable), in project order;
 // fallback/background groups follow.
 export function withProjects(groups, projects) {

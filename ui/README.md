@@ -53,6 +53,19 @@ tokens `agentsMinHeight` (120), `historyMinHeight` (140) and `historyRowHeight`
 (30) own its minimums and virtual-row extent. Services shares the outer sidebar
 stack's width while retaining the Agents split's sizing.
 
+The history header shows only Your messages. The existing companion folder watch
+refreshes it automatically; failed reads/watches retry after four seconds while
+the panel is open. Agent-row drops send captured tab IDs/order to Navigation's
+`moveTerminal` / `saveTerminalOrder`, so terminal tabs and Agents share `tab-order`.
+Drops stay within a project, move split-tab agents together, and commit on release.
+The sync script distributes Navigation's `TabDrag` and canonical `ui/tab-motion.js`
+to both consumers. Agents uses `axis: 'vertical'` with visible tab-block heights
+(including split agents/helpers), not tool-rail metrics. The same magnetic target
+algorithm and native follow/settle springs drive both orientations. Stable row IDs
+stay mounted through drag, queued save, cancel and release. A muted vertical line
+marks the landing slot. Scroll offsets and per-project bounds are independent of
+the moving rows; shell-only tabs do not create phantom slots.
+
 The outer header paints the same dark background as its panel. Nested file-tab scroll strips
 and inactive tabs are transparent; active controls use dark frosted `selected` gray and inactive hover uses
 the subtler `hover` gray, with rounded 13 px fills. This prevents a square inner surface from concealing a header's corners,
