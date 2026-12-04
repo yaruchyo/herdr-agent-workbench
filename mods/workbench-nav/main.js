@@ -107,6 +107,16 @@ export default class Navigation extends View {
     if(typeof layout!=="function")return;
     const root=layout(),project=visibleProject();
     this.viewTargets ||= {};
+    const header=findNode(root,"projects");
+    const height=window()?.fullscreen?CHROME.titlebarHeight:
+      CHROME.windowedTitlebarHeight+CHROME.headerRowGap+CHROME.projectTabHeight+2*CHROME.projectRowInset;
+    const pendingHeight=this.viewTargets.headerHeight;
+    if(header?.size?.px===pendingHeight)delete this.viewTargets.headerHeight;
+    // Supersede an older queued resize when full-screen transitions reverse.
+    if(header&&(header.size?.px!==height||(pendingHeight!==undefined&&pendingHeight!==height))&&pendingHeight!==height) {
+      run("layout.resize",{id:"projects",px:height});
+      this.viewTargets.headerHeight=height;
+    }
     const select=(id,child)=>{
       const node=findNode(root,id);
       // A previous select may still be queued even when layout() currently
@@ -840,15 +850,22 @@ export default class Navigation extends View {
     if(this.railDrag&&!this.validRailDrag())this.cancelRailDrag(cx);
     const t=theme(), project=visibleProject(), review=get("review");
     if(this.role==="projects") {
+      const fullscreen=Boolean(window()?.fullscreen);
+      if(this.fullscreen!==undefined&&this.fullscreen!==fullscreen) {
+        this.cancelDrag(cx);this.projectMenu=false;this.stripBounds=null;this.stripSize=null;
+      }
+      this.fullscreen=fullscreen;
       const projects=get("projects")||[];
       const recent=(get("catalog")||[]).filter(p=>(get("closed-projects")||[]).includes(p.id));
       const trigger=this.button("project-add",icon("add"),"Open / reopen project",cx=>{this.projectMenu=!this.projectMenu;this.handle.focus();cx.notify();});
+      const strip=this.tabStrip(projects,(p,preview,measure)=>this.projectTab(p,preview,measure))
+        .when(!projects.length,e=>e.child(div().text_size(12).text_color(t.dim).child(this.busy?"Discovering projects…":"Open a project with +")));
       // The layout owns window dragging in the strip's gaps and the explicit
       // handle. Tabs and buttons consume presses before they reach that region.
-      return h_flex().id("workbench-titlebar").size_full().min_w(0).pr(CHROME.titlebarRightInset).gap(CHROME.projectTabGap).items_center().bg(t.canvas)
+      const bar=h_flex().id("workbench-titlebar").w_full().h(fullscreen?CHROME.titlebarHeight:CHROME.windowedTitlebarHeight)
+        .flex_none().min_w(0).pr(CHROME.titlebarRightInset).gap(CHROME.projectTabGap).items_center().bg(t.canvas)
         .child(this.windowControls.render(t))
-        .child(this.tabStrip(projects,(p,preview,measure)=>this.projectTab(p,preview,measure))
-          .when(!projects.length,e=>e.child(div().text_size(12).text_color(t.dim).child(this.busy?"Discovering projects…":"Open a project with +"))))
+        .child(fullscreen?strip:div().flex_1().h_full())
         .child(div().id('titlebar-drag-handle').w(CHROME.titlebarDragWidth).h_full().flex_none().tooltip('Drag to move window'))
         .child(Popup.new("project-menu",trigger).anchor("top_right").when(this.projectMenu,e=>e.content(
           v_flex().w(340).p(6).gap(4).rounded(RADIUS.panel).bg(t.popover).border_1().border_color(t.border).shadow_lg()
@@ -860,6 +877,12 @@ export default class Navigation extends View {
             .when(recent.length,e=>e.child(div().px(8).py(4).text_size(11).text_color(t.dim).child("Reopen Project")))
             .children(recent.map(p=>this.button(`reopen-${p.id}`,p.name,p.root,cx=>{this.reopenProject(p.id);cx.notify();}))))))
         .child(this.button("settings",icon("settings"),"Herdr settings",()=>run("app.settings",{})));
+      return v_flex().id("workbench-header").size_full().min_w(0).gap(CHROME.headerRowGap).bg(t.canvas)
+        .child(bar)
+        .when(!fullscreen,e=>e.child(h_flex().id("windowed-projects").w_full().min_w(0)
+          .h(CHROME.projectTabHeight+2*CHROME.projectRowInset).flex_none()
+          .px(CHROME.railWidth+CHROME.railGap+WORKSPACE.outerInset)
+          .on_mouse_down('left',(_e,cx)=>cx.stop_propagation()).child(strip)));
     }
     if(this.role==="review-rail"||this.role==="dock-rail")return this.toolRail();
     if(this.role==="worktree") {

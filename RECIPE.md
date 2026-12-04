@@ -8,8 +8,9 @@ right. Git history and worktrees occupy the same lower dock as terminals.
 
 ## What you see
 
-- A 36 px project bar holds macOS window controls, draggable project tabs, an
-  Open/Reopen Project button, and Settings.
+- In full screen, a 36 px bar holds window controls, draggable project tabs,
+  Open/Reopen Project, and Settings. Windowed mode has a 30 px title/control row
+  with a wide draggable center, a 4 px gap, and a separate 36 px project row.
 - A 42 px left rail selects Project or Commit above the horizontal divider.
   The lower rail selects Git, Worktrees, or Terminal.
 - Project has a file tree and tabbed editor with nested split groups. Commit has

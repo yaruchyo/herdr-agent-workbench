@@ -37,6 +37,8 @@ export const CHROME = Object.freeze({
   "regionDivider": 2,
   "panelInset": 4,
   "titlebarHeight": 36,
+  "windowedTitlebarHeight": 30,
+  "headerRowGap": 4,
   "titlebarRightInset": 10,
   "titlebarDragWidth": 18,
   "windowControlsWidth": 82,
