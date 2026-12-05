@@ -106,8 +106,9 @@ test('stack services own their ports, keep recipe order and group under their pr
     ['WEB', true, [], null], ['API', true, [8000], null], ['catalog', false, [5001], ['200','201']]]);
   assert.deepEqual([rows[1].key, rows[1].root, rows[1].checkout, rows[1].branch, rows[1].groupKey, rows[1].urls],
     ['app-1234/api', '/work/app', 'app/api', 'feature', 'app', ['http://localhost:8000']]);
-  const outside = serviceRows([], [stack([['api', 8000, 'stopped', null]], {project:'/elsewhere/tool'})], state);
-  assert.deepEqual(outside.map(r => [r.project, r.groupKey, r.projectId, r.checkout]), [['tool', 'stack:app-1234', null, '']]);
+  // A stopped stack is excluded from the panel entirely.
+  const stopped = serviceRows([], [stack([['api', 8000, 'stopped', null]], {project:'/elsewhere/tool', desired:'stopped'})], state);
+  assert.deepEqual(stopped, []);
 });
 
 test('the stack summary tells running, selected and in-progress worktrees apart', () => {

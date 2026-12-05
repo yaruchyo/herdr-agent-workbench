@@ -65,6 +65,7 @@ const labelFor = (owner, cwd) => {
 // supervisor and its worker) are one row.
 export function serviceRows(processes, stacks, {catalog = [], inventory = {}, closedProjects = []} = {}) {
   const known = checkouts(catalog, inventory, new Set(closedProjects));
+  stacks = stacks.filter(s => s.desired !== "stopped");
   const owned = new Set(stacks.flatMap(s => s.services.filter(v => v.terminal).map(v => v.port)));
   const rows = [], merged = new Map();
   for (const process of processes) {

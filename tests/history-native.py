@@ -140,7 +140,6 @@ def main():
             'stack-preparing': "this.fixtureStack.transition={phase:'preparing',target:'checkout-flow'};this.fixtureSelected={name:'checkout-flow',members:[]};",
             'stack-mismatch': "this.fixtureSelected={name:'checkout-flow',members:[]};",
             'stack-failed': "this.fixtureStack={...this.fixtureStack,workspace:null,transition:{phase:'failed',target:'login',error:'Catalog API exited'}};",
-            'stack-stopped': "this.fixtureStack={...this.fixtureStack,workspace:null,desired:'stopped',transition:{phase:'stopped'}};this.fixtureServices=this.fixtureServices.map(s=>s.managed?{...s,state:'stopped',terminal:null,ports:[],urls:[]}:s);",
             'services-error': "this.serviceError='No services registered for this project';",
         }.items():
             (target / 'main.js').write_text(SERVICES_SOURCE.replace('MODE',body))
