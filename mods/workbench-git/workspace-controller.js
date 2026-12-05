@@ -1,6 +1,7 @@
 import {exec,setShared,shared} from 'herdr';
 import {activeWorkspace,activeWorkspaceKey} from './workspaces.js';
-import {scanMember,verifyMember,commitWorkspace,changeKey,READ} from './workspace-changes.js';
+import {scanMember,verifyMember,commitWorkspace,pushMember,changeKey,READ} from './workspace-changes.js';
+import {gitExec} from './git-exec.js';
 import {StagingQueue} from './staging.js';
 import {mapConcurrent} from './tasks.js';
 
@@ -103,18 +104,53 @@ export class WorkspaceChanges {
     const selected=[...this.snapshots.values()].filter(s=>s.files.some(f=>f.staged!=='none'));
     const workspace=activeWorkspace(),context=this.context;
     if(!selected.length)return;
+    if(!push)return this.commitSnapshots(cx,selected,message,null,context,workspace);
+    h.busy=true;h.note=null;h.done=null;
+    cx.spawn(async cx=>{
+      let ready=false;
+      try {
+        const choices=[];
+        for(const snapshot of selected){
+          const member=snapshot.member;
+          const result=await exec('git',['remote'],{cwd:member.cwd,on:member.on});
+          if(result.code)throw Error(result.stderr||result.stdout);
+          const remotes=result.stdout.trim().split('\n').filter(Boolean);
+          if(remotes.length>1)choices.push({member,remotes,selected:null});
+        }
+        if(context!==activeWorkspaceKey())return;
+        if(choices.length){
+          const first=selected[0].member;
+          h.branches.ask({kind:'commit-push',location:{root:first.cwd,on:first.on,workspace:context},choices,
+            run:(targets,cx)=>this.commitSnapshots(cx,selected,message,targets,context,workspace)},null,cx);
+        }else ready=true;
+      }catch(error){h.note=String(error.message||error);}
+      finally{h.busy=false;cx.notify();}
+      if(ready)this.commitSnapshots(cx,selected,message,new Map(),context,workspace);
+    });cx.notify();
+  }
+  commitSnapshots(cx,selected,message,targets,context,workspace){
+    const h=this.host;
+    if(context!==activeWorkspaceKey()||h.busy||h.loading||shared('agent-workbench.git-busy'))return;
     h.busy=true;h.note=null;h.done=null;
     cx.spawn(async cx=>{
       try{
-        const results=await commitWorkspace(exec,selected,message);
-        h.done=results.filter(r=>r.ok).map(r=>`${r.name}: committed`).join(' · ');
-        const failed=results.filter(r=>!r.ok);
-        h.note=failed.map(r=>`${r.name}: ${r.message}`).join('\n')||null;
+        // Revalidate selected remote names before any commit, then retain the
+        // captured checkout/index targets through commit and push.
+        if(targets)for(const snapshot of selected){
+          const remote=targets.get(snapshot.member.cwd);
+          if(remote!=null){
+            const r=await exec('git',['remote'],{cwd:snapshot.member.cwd,on:snapshot.member.on});
+            if(r.code||!r.stdout.trim().split('\n').includes(remote))throw Error('Remote changed; choose the push destination again.');
+          }
+        }
+        const results=await commitWorkspace(exec,selected,message,targets?member=>pushMember(gitExec,member,targets.get(member.cwd)??null):null);
+        h.done=results.filter(r=>r.ok).map(r=>`${r.name}: committed${r.pushError?' (push failed)':''}`).join(' · ');
+        const failed=results.filter(r=>!r.ok||r.pushError);
+        h.note=failed.map(r=>`${r.name}: ${r.pushError||r.message}`).join('\n')||null;
         setShared('agent-workbench.workspace-commit',{workspace:workspace?.id,results});
-        if(!failed.length){h.message='';h.textarea.set_value('');}
-        if(push&&!failed.length&&context===activeWorkspaceKey())this.pendingPush=selected.map(s=>s.member);
+        if(results.every(r=>r.ok)){h.message='';h.textarea.set_value('');}
       }catch(error){h.note=String(error.message||error);}
-      finally{h.busy=false;this.refresh(cx);if(this.pendingPush){const members=this.pendingPush;this.pendingPush=null;h.branches.pushCheckouts(members,cx);}cx.notify();}
+      finally{h.busy=false;this.refresh(cx);cx.notify();}
     });cx.notify();
   }
 }

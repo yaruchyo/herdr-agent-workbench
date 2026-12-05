@@ -56,6 +56,7 @@ class Service:
 class Recipe:
     root: Path
     services: tuple = field(default_factory=tuple)
+    workspaces: dict = field(default_factory=dict)
 
     @property
     def path(self):
@@ -137,7 +138,16 @@ def validate(root, data):
             requires=_strings(raw.get("requires"), f"{where}.requires"), details=tuple(details)))
     if not services:
         raise RecipeError("Register at least one service")
-    return Recipe(root=Path(root).resolve(), services=tuple(services))
+    workspaces = data.get('workspaces', {})
+    if not isinstance(workspaces, dict):
+        raise RecipeError('workspaces must map names to checkout mappings')
+    for name, mapping in workspaces.items():
+        if not isinstance(name, str) or not name.strip() or not isinstance(mapping, dict) or not mapping:
+            raise RecipeError('Each workspace needs a name and checkout mappings')
+        if any(not isinstance(repo, str) or not repo or not isinstance(path, str) or not Path(path).is_absolute()
+               for repo, path in mapping.items()):
+            raise RecipeError(f'Workspace {name}: checkouts must map repository names to absolute paths')
+    return Recipe(root=Path(root).resolve(), services=tuple(services), workspaces=workspaces)
 
 
 def register(root, services, replace=False):
@@ -147,15 +157,43 @@ def register(root, services, replace=False):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with open(path.with_suffix(".lock"), "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        previous = [] if replace or not path.exists() else [asdict(s) for s in load(root).services]
+        current = load(root) if path.exists() else None
+        previous = [] if replace or current is None else [asdict(s) for s in current.services]
         by_name = {s["name"]: s for s in previous}
         for service in services:
             if not isinstance(service, dict) or "name" not in service:
                 raise RecipeError("Each service needs a name")
             by_name[service["name"]] = service
-        recipe = validate(root, {"services": list(by_name.values())})
-        atomic_json(path, {"version": 1, "project": str(root), "services": [asdict(s) for s in recipe.services]})
+        recipe = validate(root, {"services": list(by_name.values()), 'workspaces': current.workspaces if current else {}})
+        atomic_json(path, {"version": 1, "project": str(root), "services": [asdict(s) for s in recipe.services],
+                           'workspaces': recipe.workspaces})
         return recipe
+
+
+def map_workspace(root, name, mapping):
+    """Remember an explicit complete preview target without creating or moving worktrees."""
+    root = Path(root).resolve()
+    path = registration_path(root)
+    if not isinstance(name, str) or not name.strip():
+        raise RecipeError('Give the workspace name shown in Herdr')
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(path.with_suffix('.lock'), 'a+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        recipe = load(root)
+        required = {service.repo for service in recipe.services}
+        if set(mapping) != required:
+            raise RecipeError('Map every registered repository exactly: ' + ', '.join(sorted(required)))
+        resolved = {}
+        for repo, folder in mapping.items():
+            candidate = Path(folder).expanduser()
+            if not candidate.is_absolute() or not candidate.is_dir():
+                raise RecipeError(f'{repo}: checkout must be an existing absolute directory')
+            resolved[repo] = str(candidate.resolve())
+        data = json.loads(path.read_text())
+        data['workspaces'] = {**recipe.workspaces, name: resolved}
+        validate(root, data)
+        atomic_json(path, data)
+    return resolved
 
 
 def atomic_json(path, data):

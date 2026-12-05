@@ -59,7 +59,9 @@ Exact geometry lives in `ui/geometry.json`; semantic color roles are in `COLORS.
 - Clicking a changed file browses its diff. Checkboxes and Space stage/unstage.
   Commit uses the staged index. Diff blocks support restore and undo operations.
 - Branch context menus expose star, checkout, create, update, push, rename, and
-  local deletion. Worktree deletion has its own confirmation.
+  local deletion. Remote branches offer Delete Remote Branch, confirming each
+  repository/remote/branch before deleting the captured tip on the server.
+  Local branches and worktrees are retained. Worktree deletion has its own confirmation.
 - Working agents show a spinner; blocked agents show that input is needed;
   completed agents show completion until viewed; idle/unknown states remain
   distinct. Status changes keep the project/terminal ordering stable.

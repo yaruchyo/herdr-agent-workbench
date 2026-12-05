@@ -17,5 +17,8 @@ export default class BranchPages extends GitToolWindow {
       {repository:'repo',name:'fixture',remotes:['origin','mirror'],selected:'mirror'},
       {repository:'repo2',name:'nested',remotes:['origin'],selected:'origin'}]};
     if(MODE==='error')this.actionError='Fetch failed for fixture: Permission denied (publickey)';
+    if(MODE==='delete-remote')this.dialog={kind:'delete-remote',context:this.context,from:{name:'origin/feature'},destinations:[
+      {repository:'repo',name:'frontend',remote:'origin',branch:'feature'},
+      {repository:'repo2',name:'backend',remote:'origin',branch:'feature'}]};
   }
 }

@@ -16,6 +16,7 @@ herdr-run: persistent dev servers and automatic Herdr worktree previews.
 
   herdr-run status                    check actual preview and health first
   herdr-run register --help           remember existing commands locally
+  herdr-run map-workspace --help      remember a mixed-checkout preview
   herdr-run up [FOLDER]                prepare if needed, activate this workspace
   herdr-run prepare [FOLDER]           prepare without taking over the preview
   herdr-run restart [SERVICE]          restart current preview (or one service)
@@ -99,19 +100,56 @@ afterward and need not be in the project. --replace replaces the complete list.
 
 
 def target_for(recipe, folder, overrides, name):
+    mapping = recipe.workspaces.get(name, {})
     if overrides:
         # A single repo is named '.' locally, but Herdr may publish its basename.
         if len(recipe.services) == 1 and recipe.services[0].repo == '.' and '.' not in overrides:
             if recipe.root.name in overrides:
                 overrides = {'.': overrides[recipe.root.name]}
+        # A saved mapping fills only explicitly recorded components. A same-named
+        # workspace elsewhere must not silently inherit another checkout set.
+        required = {s.repo for s in recipe.services}
+        if mapping:
+            for repo, path in overrides.items():
+                if repo in required and (repo not in mapping or str(Path(path).resolve()) != mapping[repo]):
+                    raise recipes.RecipeError(f'{name}: {repo} differs from its saved preview mapping; update map-workspace')
+        overrides = {**mapping, **overrides}
         missing = [s.repo for s in recipe.services if s.repo not in overrides]
         if missing:
             raise recipes.RecipeError(f"{name or 'This worktree'} has no checkout for {', '.join(missing)}")
+        root = recipe.root
+    elif mapping:
+        overrides = mapping
+        missing = [s.repo for s in recipe.services if s.repo not in overrides]
+        if missing:
+            raise recipes.RecipeError(f'{name}: update map-workspace for {", ".join(missing)}')
         root = recipe.root
     else:
         root = recipes.workspace_root(recipe, folder)
     return {"workspace": name or ("Project checkout" if root == recipe.root else root.name),
             "checkouts": recipes.checkouts(recipe, root, overrides)}
+
+
+def workspace_mapping(argv, cwd):
+    p = argparse.ArgumentParser(prog='herdr-run map-workspace', description=
+        'Remember exact service checkouts locally for a workspace name shown in Herdr. '
+        'Provide every registered repository; this does not launch services or change Git checkouts. '
+        'Example: map-workspace feature-a --project /work/app '
+        '--checkout api=/work/app/api --checkout web=/work/app/.worktrees/feature-a/web')
+    p.add_argument('name')
+    p.add_argument('--project', default=str(cwd))
+    p.add_argument('--checkout', action='append', required=True, metavar='REPO=ABSOLUTE_PATH')
+    args = p.parse_args(argv)
+    mapping = {}
+    for value in args.checkout:
+        repo, sep, path = value.partition('=')
+        if not sep or not repo or not path or repo in mapping:
+            raise recipes.RecipeError('Use one --checkout REPO=ABSOLUTE_PATH per repository')
+        mapping[repo] = path
+    result = recipes.map_workspace(args.project, args.name, mapping)
+    print(f'Mapped {args.name}:')
+    for repo, path in result.items():
+        print(f'  {repo}: {path}')
 
 
 def registration(argv, cwd):
@@ -204,6 +242,9 @@ def main(argv=None, environ=None, cwd=None, system=None, store=None):
     try:
         if argv[0] == 'register':
             registration(argv[1:], cwd)
+            return 0
+        if argv[0] == 'map-workspace':
+            workspace_mapping(argv[1:], cwd)
             return 0
         args = parse(argv)
         if args.command == 'status':

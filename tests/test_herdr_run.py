@@ -289,6 +289,45 @@ class LifecycleTests(Fixture):
 
 
 class StorageAndBoundaryTests(Fixture):
+    def test_named_mapping_completes_frontend_only_selection_and_reuses_api(self):
+        self.up()
+        before_api = self.stacks.status()[0]['services'][0]['terminal']
+        mapping = {'api': str(self.root/'api'), 'web': str(self.feature/'web')}
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = cli.main(['map-workspace', 'feature', '--project', str(self.root),
+                             '--checkout', 'api='+mapping['api'], '--checkout', 'web='+mapping['web']])
+        self.assertEqual(code, 0)
+        recipe = recipes.load(self.root)
+        target = cli.target_for(recipe, self.root, {'web': mapping['web']}, 'feature')
+        self.assertEqual(target, {'workspace': 'feature', 'checkouts': mapping})
+        self.stacks.up(recipe, target)
+        self.assertEqual(len(self.actions('stop')), 1)
+        self.assertEqual(self.stacks.status()[0]['services'][0]['terminal'], before_api)
+        self.assertEqual(self.state()['active']['checkouts'], mapping)
+        self.assertEqual(cli.target_for(recipe, self.root, {}, 'feature'), target)
+        self.assertEqual(cli.target_for(recipe, self.root, {}, None)['checkouts'], self.target()['checkouts'])
+
+    def test_named_mapping_rejects_ambiguous_or_incomplete_targets_and_preserves_registration(self):
+        mapping = {'api': str(self.root/'api'), 'web': str(self.feature/'web')}
+        recipes.map_workspace(self.root, 'feature', mapping)
+        recipe = recipes.load(self.root)
+        with self.assertRaisesRegex(recipes.RecipeError, 'differs from'):
+            cli.target_for(recipe, self.root, {'web': str(self.root/'web')}, 'feature')
+        with self.assertRaisesRegex(recipes.RecipeError, 'no checkout'):
+            cli.target_for(recipe, self.root, {'web': str(self.feature/'web')}, 'unmapped')
+        before = recipe.path.read_bytes()
+        for invalid in ({'web': mapping['web']}, {**mapping, 'api': 'relative'}, {**mapping, 'api': str(self.root/'missing')}):
+            with self.assertRaises(recipes.RecipeError):
+                recipes.map_workspace(self.root, 'feature', invalid)
+            self.assertEqual(recipe.path.read_bytes(), before)
+        recipes.register(self.root, [dict(name='web', repo='web', port=5173, start=['serve', '5173'])])
+        self.assertEqual(recipes.load(self.root).workspaces, {'feature': mapping})
+        self.assertEqual(recipe.path.stat().st_mode & 0o777, 0o600)
+        shutil.rmtree(self.feature/'web')
+        with self.assertRaisesRegex(StackError, 'no web checkout'):
+            self.stacks.up(recipes.load(self.root), cli.target_for(recipes.load(self.root), self.root, {}, 'feature'), tool_path='/tools')
+        self.assertFalse(self.actions('stop'))
+
     def test_json_registration_import_requires_no_source_file_in_project(self):
         data={'services':[dict(name='api',repo='api',port=8000,start=['serve','8000'])]}
         with patch('sys.stdin',io.StringIO(json.dumps(data))), contextlib.redirect_stdout(io.StringIO()):

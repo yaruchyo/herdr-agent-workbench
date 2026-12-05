@@ -11,6 +11,7 @@ export function branchMenuActions(branch,starred=false) {
     {id:'push',label:'Push',enabled:local},
     {id:'rename',label:'Rename…',enabled:local},
     {id:'delete',label:'Delete Branch…',enabled:local},
+    ...(named&&branch.kind==='remote'?[{id:'delete-remote',label:'Delete Remote Branch…',enabled:true}]:[]),
   ];
 }
 export async function menuRows({refs,query='',toggled=new Set(),stars=new Set()},yieldFrame=async()=>{}) {

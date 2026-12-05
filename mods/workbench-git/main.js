@@ -208,9 +208,7 @@ export default class GitUi extends View {
       else if(command==="previous-change")this.stepChange(-1,cx);
       else if(command==="next-file")this.moveFile(1,cx);
       else if(command==="previous-file")this.moveFile(-1,cx);
-       else if(command==="refresh"){refreshRepositories();this.refresh(cx);}
-       else if(command==="branch-menu")this.branches.toggle(cx);
-       else if(command==="push")this.branches.pushCheckouts(activeWorkspace()?.members||[],cx);
+      else if(command==="refresh"){refreshRepositories();this.refresh(cx);}
       else if(command==="show-diff")this.showDiff(cx);
       else if(command==="rollback")this.askRollback(cx);
       else if(command==="review-staged")this.reviewStaged(cx);
@@ -1296,8 +1294,7 @@ export default class GitUi extends View {
         .text_color(this.selected&&!this.busy?t.muted:t.dim).when(this.selected&&!this.busy,e=>e.cursor_pointer().hover(s=>s.bg(t.hover)).on_click((_e,cx)=>this.askRollback(cx)))
         .child(svg(icon("rollback")).size(16)))
       .child(tool("show-diff","diff","Show Diff",Boolean(this.selected),cx=>this.showDiff(cx)))
-      .child(this.groupingMenu(t))
-      .when(Boolean(this.root),e=>e.child(this.branches.trigger(t)));
+      .child(this.groupingMenu(t));
   }
 
   agentIcon(program, t) {

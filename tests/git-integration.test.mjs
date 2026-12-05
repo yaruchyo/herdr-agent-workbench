@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { scanMember, commitWorkspace } from '../mods/workbench-git/workspace-changes.js';
+import { scanMember, commitWorkspace, pushMember } from '../mods/workbench-git/workspace-changes.js';
 const { gitData, workspaceOperation } = await import('../mods/workbench-branches/git-client.js');
 const {WorkspaceChanges}=await import('../mods/workbench-git/workspace-controller.js');
 const {activeWorkspaceKey}=await import('../mods/workbench-git/workspaces.js');
@@ -92,24 +92,114 @@ test('workspace Push targets one configured remote and Update fetches through th
   const updated=await workspaceOperation({action:'update',name:'feature',repositories:[repository]});
   assert.equal(updated.results[0].ok,true,JSON.stringify(updated));
   await assert.rejects(workspaceOperation({...request,targets:{[repository.id]:{remote:'https://not-configured.invalid',branch:'feature'}}}),/not configured/);
+  const deletion={action:'delete-remote',kind:'remote',name:'mirror/feature',repositories:[repository]};
+  const plan=await workspaceOperation({...deletion,action:'delete-remote-plan'});
+  calls.length=0;
+  const deleted=await workspaceOperation({...deletion,targets:Object.fromEntries(plan.destinations.map(t=>[t.repository,{remote:t.remote,branch:t.branch,urls:t.urls}]))});
+  assert.equal(deleted.results[0].ok,true,JSON.stringify(deleted));
+  assert.ok(calls.some(c=>c.command==='env'&&c.args[0]==='SSH_AUTH_SOCK=/fixture/agent'),'remote deletion uses the SSH adapter');
+  assert.equal(await f.git(path.join(f.root,'mirror'),'for-each-ref','refs/heads/feature'),'');
+  assert.equal(await f.git(f.checkout,'branch','--show-current'),'feature');
 });
 
-test('Commit and Push commits once then opens the destination dialog; cancellation cannot push',async t=>{
-  const f=await fixture(t),opened=[],tasks=[];
-  await writeFile(path.join(f.checkout,'file'),'new staged\n');await f.git(f.checkout,'add','.');
+async function commitController(f){
+  const tasks=[],dialogs=[],calls=[];
   globalThis.testHerdr={state:new Map([
     ['agent-workbench.project','p'],['agent-workbench.projects',[{id:'p',root:f.repo,on:null}]],
     ['agent-workbench.repositories',{p:{repositories:[{id:f.member.repository,root:f.repo,name:'repo',worktrees:[{path:f.repo,branch:'main'},{path:f.checkout,branch:'feature'}]}]}}],
     ['agent-workbench.workspace-selections',{p:'checkout:'+JSON.stringify(['tree',f.checkout])}]
-  ]),exec:async(command,args,options)=>{assert.ok(!args.includes('push'),'push waits for its dialog');return f.exec(command,args,options);}};
-  const host={message:'one commit',busy:false,loading:false,textarea:{set_value(){}},branches:{pushCheckouts:members=>opened.push(members)}};
+  ]),readTextFile:async()=>'resolver',exec:async(command,args,options)=>{
+    calls.push({command,args,options});
+    if(command==='python3')return {code:0,stdout:'{"socket":null}'};
+    return f.exec(command,args,options);
+  }};
+  const host={message:'one commit',busy:false,loading:false,textarea:{set_value(){}},branches:{ask:dialog=>dialogs.push(dialog)}};
   const controller=new WorkspaceChanges(host);controller.context=activeWorkspaceKey();controller.refresh=()=>{};
   controller.snapshots.set(f.checkout,await scanMember(f.exec,f.member));
   const cx={notify(){},spawn(fn){tasks.push(fn(cx));}};
-  controller.commit(cx,true);await Promise.all(tasks);
+  return {host,controller,cx,dialogs,calls,finish:async()=>{for(let i=0;i<tasks.length;i++)await tasks[i];}};
+}
+
+async function remote(f,name){
+  const bare=path.join(f.root,name);await mkdir(bare);await f.git(bare,'init','--bare');
+  await f.git(f.repo,'remote','add',name,bare);return bare;
+}
+
+test('single-remote Commit and Push uses Git upstream policy with no dialog or upstream rewrite',async t=>{
+  const f=await fixture(t),bare=await remote(f,'origin');
+  await f.git(f.checkout,'push','-u','origin','feature:review-target');
+  await f.git(f.repo,'config','push.default','upstream');
+  await writeFile(path.join(f.checkout,'file'),'new staged\n');await f.git(f.checkout,'add','.');
+  const c=await commitController(f);c.controller.commit(c.cx,true);await c.finish();
   assert.equal(await f.git(f.checkout,'log','-1','--format=%s'),'one commit');
+  assert.equal(await f.git(bare,'rev-parse','review-target'),await f.git(f.checkout,'rev-parse','HEAD'));
+  assert.equal(await f.git(bare,'for-each-ref','refs/heads/feature'),'');
+  assert.equal(await f.git(f.checkout,'rev-parse','--abbrev-ref','@{upstream}'),'origin/review-target');
+  assert.deepEqual(c.dialogs,[]);assert.equal(c.host.note,null);assert.equal(c.host.message,'');
+  assert.deepEqual(c.calls.filter(c=>c.args.includes('push')).map(c=>c.args),[['GIT_TERMINAL_PROMPT=0','git','push']]);
+});
+
+test('multiple-remotes choice happens before commits; Git default honors pushRemote and remote refspec',async t=>{
+  const f=await fixture(t),origin=await remote(f,'origin'),fork=await remote(f,'fork');
+  await f.git(f.checkout,'push','-u','origin','feature:review-target');
+  await f.git(f.repo,'config','remote.pushDefault','origin');
+  await f.git(f.repo,'config','branch.feature.pushRemote','fork');
+  await f.git(f.repo,'config','remote.fork.push','refs/heads/feature:refs/heads/published');
+  await writeFile(path.join(f.checkout,'file'),'new staged\n');await f.git(f.checkout,'add','.');
+  const c=await commitController(f);c.controller.commit(c.cx,true);await c.finish();
+  assert.equal(c.dialogs.length,1);assert.equal(c.dialogs[0].kind,'commit-push');
+  assert.equal(c.dialogs[0].choices[0].selected,null);
+  assert.equal(await f.git(f.checkout,'rev-list','--count','HEAD'),'1','cancelling here leaves the index and commit intact');
+  assert.equal(c.calls.filter(c=>c.args.includes('push')).length,0);
+  c.dialogs[0].run(new Map(),c.cx);await c.finish();
+  assert.equal(await f.git(fork,'rev-parse','published'),await f.git(f.checkout,'rev-parse','HEAD'));
+  assert.notEqual(await f.git(origin,'rev-parse','review-target'),await f.git(f.checkout,'rev-parse','HEAD'));
+  assert.equal(await f.git(f.repo,'config','branch.feature.merge'),'refs/heads/review-target');
+  assert.equal(await f.git(f.repo,'config','branch.feature.remote'),'origin');
+  assert.equal(c.host.note,null);
+});
+
+test('explicit remote choice retains its configured refspec without setting upstream',async t=>{
+  const f=await fixture(t);await remote(f,'origin');const mirror=await remote(f,'mirror');
+  await f.git(f.checkout,'push','-u','origin','feature:review-target');
+  await f.git(f.repo,'config','remote.mirror.push','refs/heads/feature:refs/heads/different-name');
+  await writeFile(path.join(f.checkout,'file'),'new staged\n');await f.git(f.checkout,'add','.');
+  const c=await commitController(f);c.controller.commit(c.cx,true);await c.finish();
+  c.dialogs[0].run(new Map([[f.checkout,'mirror']]),c.cx);await c.finish();
+  assert.equal(await f.git(mirror,'rev-parse','different-name'),await f.git(f.checkout,'rev-parse','HEAD'));
+  assert.equal(await f.git(f.repo,'config','branch.feature.remote'),'origin');
+  assert.equal(await f.git(f.repo,'config','branch.feature.merge'),'refs/heads/review-target');
+  assert.deepEqual(c.calls.filter(c=>c.args.includes('push')).map(c=>c.args),[['GIT_TERMINAL_PROMPT=0','git','push','--','mirror']]);
+});
+
+test('failed push preserves successful commit and Git simple-policy refusal; changed index cancels before commit',async t=>{
+  const f=await fixture(t);await remote(f,'origin');
+  await f.git(f.checkout,'push','-u','origin','feature:review-target');
+  await f.git(f.repo,'config','push.default','simple');
+  await writeFile(path.join(f.checkout,'file'),'new staged\n');await f.git(f.checkout,'add','.');
+  const c=await commitController(f);c.controller.commit(c.cx,true);await c.finish();
+  assert.match(c.host.note,/does not match/);assert.equal(c.host.message,'');
+  const result=testHerdr.state.get('agent-workbench.workspace-commit').results;
+  assert.equal(result.length,1);assert.equal(result[0].ok,true);assert.ok(result[0].pushError);
   assert.equal(await f.git(f.checkout,'rev-list','--count','HEAD'),'2');
-  assert.deepEqual(opened,[[f.member]]);assert.equal(host.message,'');assert.equal(host.busy,false);
+  await remote(f,'mirror');await writeFile(path.join(f.checkout,'file'),'another staged\n');await f.git(f.checkout,'add','.');
+  const next=await commitController(f);next.controller.commit(next.cx,true);await next.finish();
+  await writeFile(path.join(f.checkout,'file'),'changed index\n');await f.git(f.checkout,'add','.');
+  next.dialogs[0].run(new Map(),next.cx);await next.finish();
+  assert.match(next.host.note,/staging changed/);assert.equal(await f.git(f.checkout,'rev-list','--count','HEAD'),'2');
+});
+
+test('remote.pushDefault is honored and thrown push errors are not duplicate failed commits',async t=>{
+  const f=await fixture(t);await remote(f,'origin');const fork=await remote(f,'fork');
+  await f.git(f.checkout,'push','-u','origin','feature');
+  await f.git(f.repo,'config','remote.pushDefault','fork');await f.git(f.repo,'config','push.default','current');
+  await writeFile(path.join(f.checkout,'file'),'new staged\n');await f.git(f.checkout,'add','.');
+  const results=await commitWorkspace(f.exec,[await scanMember(f.exec,f.member)],'default remote',member=>pushMember(f.exec,member));
+  assert.equal(results[0].pushError,undefined);
+  assert.equal(await f.git(fork,'rev-parse','feature'),await f.git(f.checkout,'rev-parse','HEAD'));
+  await writeFile(path.join(f.checkout,'file'),'timeout\n');await f.git(f.checkout,'add','.');
+  const failure=await commitWorkspace(f.exec,[await scanMember(f.exec,f.member)],'timeout',async()=>{throw Error('timed out');});
+  assert.equal(failure.length,1);assert.equal(failure[0].ok,true);assert.equal(failure[0].pushError,'timed out');
 });
 
 test('Commit branch menu performs real push, update and exact remote deletion in a disposable checkout',async t=>{

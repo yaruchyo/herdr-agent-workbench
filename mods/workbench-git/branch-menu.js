@@ -137,25 +137,6 @@ export class BranchMenu {
 
   find(ref) { return [...this.refs.local, ...this.refs.remote, ...this.refs.tags].find((r) => r.kind === ref.kind && r.name === ref.name); }
 
-  pushCheckouts(members,cx) {
-    this.pushQueue=members.map(member=>({root:member.cwd,on:member.on,branch:member.branch,workspace:activeWorkspaceKey()}));
-    this.nextPush(cx);
-  }
-  nextPush(cx) {
-    const target=this.pushQueue?.shift();
-    if(!target)return;
-    cx.spawn(async cx=>{
-      try {
-        if(!this.validTarget(target))throw Error('Workspace changed; push the committed branches from their new workspace.');
-        await this.readRefs(target);
-        const ref=this.current();
-        if(!ref||target.branch&&ref.name!==target.branch)throw Error('Checkout branch changed; reopen Push.');
-        this.openPush(ref,cx,target);
-      } catch(error) { this.pushQueue=[];notify({title:'Could not prepare Push',body:String(error.message||error),level:'error'}); }
-      cx.notify();
-    });
-  }
-
   // Quietly on opening, or from the button. Only refs change, so the tab isn't busy.
   fetch(cx, quiet) {
     if (this.fetching||this.host.busy) return;
@@ -288,7 +269,7 @@ export class BranchMenu {
 
   openPush(ref, cx, location=this.location()) {
     const target = pushTarget(ref, this.remotes);
-    if (!target) { this.pushQueue=[];return notify({ title: "No remote to push to", body: "Add one with git remote add.", level: "info" }); }
+    if (!target) return notify({ title: "No remote to push to", body: "Add one with git remote add.", level: "info" });
     // Commits are counted against the branch Push goes to, which may not be the
     // upstream (a renamed branch keeps its old one) and may not exist yet.
     this.ask({ kind: "push", location,ref, target, remotes:[...this.remotes], remoteRefs:[...this.refs.remote], force: false, tags: false, tagMode: "all", menu: null, commits: null, total: 0, selected: null, info: {}, collapsed: new Set() }, null, cx);
@@ -375,9 +356,8 @@ export class BranchMenu {
     cx.notify();
   }
 
-  dismiss(cx,keepQueue=false) {
+  dismiss(cx) {
     this.dialog = null;
-    if(!keepQueue)this.pushQueue=[];
     cx.notify();
   }
 
@@ -397,7 +377,13 @@ export class BranchMenu {
   confirm(cx) {
     const d = this.dialog;
     if (!d||!this.validTarget(d.location)) return;
-    const value = this.field.value().trim(), go = (label, work, after) => { this.dismiss(cx,true); this.perform(label, work, cx, after,d.location); };
+    if(d.kind==='commit-push'){
+      if(this.host.busy||this.host.loading||shared('agent-workbench.git-busy'))return;
+      if(d.choices.some(c=>c.selected!==null&&!c.remotes.includes(c.selected)))return;
+      const targets=new Map(d.choices.map(c=>[c.member.cwd,c.selected]));
+      this.dismiss(cx);d.run(targets,cx);return;
+    }
+    const value = this.field.value().trim(), go = (label, work, after) => { this.dismiss(cx); this.perform(label, work, cx, after,d.location); };
     // Typed text goes to git as an argument: a leading "-" would be read as an option ("-f" is --force).
     if (value.startsWith("-")) return;
     switch (d.kind) {
@@ -440,7 +426,7 @@ export class BranchMenu {
           if(remotes.code||!remotes.stdout.split('\n').includes(target.remote))throw Error('Remote changed; reopen Push.');
           await this.git(["push", ...(d.force ? ["--force-with-lease"] : []), ...tags, "-u", '--',target.remote, `refs/heads/${ref.name}:refs/heads/${target.branch}`]);
           return `Pushed ${d.total ? plural(d.total, "commit") : ref.name} to ${target.remote}/${target.branch}`;
-        },cx=>this.nextPush(cx));
+        });
       }
       case "delete-unmerged":
         return go("Delete", async () => { await this.git(["branch", "-D", d.ref.name]); return `Deleted ${d.ref.name}`; });
@@ -488,6 +474,17 @@ export class BranchMenu {
 
     let title = "", body = [];
     switch (d.kind) {
+      case 'commit-push':
+        title='Commit and Push';
+        body=[
+          note('Choose a remote. Git default uses your existing push configuration.'),
+          v_flex().max_h(300).overflow_y_scrollbar().gap(10).children(d.choices.map((choice,index)=>v_flex().gap(4)
+            .child(div().font_semibold().child(choice.member.name))
+            .child(radio(`commit-push-default-${index}`,choice.selected===null,'Git default',()=>{choice.selected=null;}))
+            .children(choice.remotes.map((remote,i)=>radio(`commit-push-remote-${index}-${i}`,choice.selected===remote,remote,()=>{choice.selected=remote;}))))),
+          foot(cancel,ok('Commit and Push',!this.host.busy&&!this.host.loading&&!shared('agent-workbench.git-busy'))),
+        ];
+        break;
       case "new-branch":
         title = `Create Branch from ${d.label}`;
         body = [
@@ -646,7 +643,6 @@ export class BranchMenu {
         .child(box("octo-git-push-tags", d.tags, "Push tags:", () => { d.tags = !d.tags; if (!d.tags && d.menu === "tags") d.menu = null; }))
         .child(tagSelect)
         .child(div().flex_1())
-        .when(Boolean(this.pushQueue?.length),e=>e.child(div().h(30).px(8).flex().items_center().cursor_pointer().on_click((_e,cx)=>{this.dismiss(cx,true);this.nextPush(cx);}).child('Skip')))
         .child(cancel)
         .child(push),
     ];

@@ -1,5 +1,12 @@
 # Component sources
 
+- The Git branch panel's remote-delete action and confirmation pattern adapt
+  `deleteRemoteBranch` in `mods/git-graph/git.js` from
+  [rabeeh-ta/herdr-git-graph](https://github.com/rabeeh-ta/herdr-git-graph/blob/285dc20788e5e0a0d4383d758bfff80e9286f738/mods/git-graph/git.js),
+  revision `285dc20788e5e0a0d4383d758bfff80e9286f738` (MIT).
+  Adapted to captured multi-repository targets and expected-tip deletion;
+  license retained in `mods/workbench-branches/LICENSE-git-graph.txt`.
+
 - The Git panel adapts [eduarddotgg/herdr-mods](https://github.com/eduarddotgg/herdr-mods)
   at `952fa5f0e5d0fccba27090fd6c4d20b177f2e451`.
   Its icon terms are in `mods/workbench-git/LICENSE-lucide.txt`.

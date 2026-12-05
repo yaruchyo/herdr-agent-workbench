@@ -17,7 +17,7 @@ export async function workspaceOperation(request,on=null){
   const transfer=await readTextFile(`${appHome()}/mods/workbench-branches/transfer_changes.py`);
   const bootstrap='import types,sys\nm=types.ModuleType("transfer_changes")\nsys.modules["transfer_changes"]=m\nexec('+JSON.stringify(transfer)+',m.__dict__)\n'+source;
   const result=await runPythonHelper(['-c',bootstrap,JSON.stringify(request)],{on,timeout:600000},
-    ['update','push'].includes(request.action)?gitExec:undefined);
+    ['update','push','delete-remote'].includes(request.action)?gitExec:undefined);
   if(result.results?.some(r=>!r.ok&&/Permission denied|authentication failed|sign_and_send_pubkey/i.test(r.error||'')))reloadGitEnvironment(on);
   return result;
 }

@@ -158,8 +158,10 @@ def check_branch_deletion(root,name,ref):
 def branch_operation(request):
     """Exact clicked refs across participating repos; never switches a worktree."""
     action=request['action'];name=request['name'];kind=request.get('kind','local')
-    if action not in ('update','push','push-plan','rename','delete'):raise ValueError('Unknown branch action')
-    if kind not in ('local','remote') or kind=='remote' and action!='update':raise ValueError('Action requires a local branch')
+    remote_delete=action in ('delete-remote','delete-remote-plan')
+    if action not in ('update','push','push-plan','rename','delete','delete-remote','delete-remote-plan'):raise ValueError('Unknown branch action')
+    if kind not in ('local','remote') or kind=='remote' and action!='update' and not remote_delete:raise ValueError('Action requires a local branch')
+    if remote_delete and kind!='remote':raise ValueError('Select a remote branch to delete')
     prefix='refs/heads/' if kind=='local' else 'refs/remotes/';ref=prefix+name
     plans=[]
     if not request['repositories']:raise ValueError('No participating repositories')
@@ -176,6 +178,17 @@ def branch_operation(request):
         if kind=='remote':
             remote=next((r for r in sorted(remotes,key=len,reverse=True) if name.startswith(r+'/')),None)
             if not remote:raise ValueError(repo['name']+': remote not found')
+        urls=[]
+        if remote_delete:
+            branch=name[len(remote)+1:]
+            if branch=='HEAD':raise ValueError('Cannot delete a remote HEAD alias')
+            destination='refs/heads/'+branch
+            git(root,'check-ref-format',destination)
+            urls=git(root,'remote','get-url','--push','--all',remote).splitlines()
+            if action=='delete-remote':
+                target=request.get('targets',{}).get(repo['id'])
+                if target!={'remote':remote,'branch':branch,'urls':urls}:
+                    raise ValueError(repo['name']+': remote destination changed; reopen Delete Remote Branch')
         if action in ('push','push-plan'):
             override=request.get('targets',{}).get(repo['id'])
             if override:
@@ -194,7 +207,10 @@ def branch_operation(request):
         if action=='delete':
             try:check_branch_deletion(root,name,ref)
             except Exception as error:raise ValueError(repo['name']+': '+str(error)) from error
-        plans.append({'repo':repo,'root':root,'old':old,'remote':remote,'destination':destination,'upstream':tracked,'remotes':remotes})
+        plans.append({'repo':repo,'root':root,'old':old,'remote':remote,'destination':destination,'upstream':tracked,'remotes':remotes,'urls':urls})
+    if action=='delete-remote-plan':
+        return {'destinations':[{'repository':p['repo']['id'],'name':p['repo']['name'],'remote':p['remote'],
+          'branch':p['destination'].removeprefix('refs/heads/'),'urls':p['urls']} for p in plans]}
     if action=='push-plan':
         return {'destinations':[{'repository':p['repo']['id'],'name':p['repo']['name'],'remote':p['remote'],
           'branch':p['destination'].removeprefix('refs/heads/'),'remotes':p['remotes']} for p in plans]}
@@ -203,7 +219,15 @@ def branch_operation(request):
         repo,root=p['repo'],p['root']
         try:
             if git(root,'rev-parse','--verify',ref+'^{commit}')!=p['old']:raise ValueError('Branch changed; refresh and retry')
-            if action=='delete':
+            if action=='delete-remote':
+                if git(root,'remote','get-url','--push','--all',p['remote']).splitlines()!=p['urls']:
+                    raise ValueError('Remote destination changed; reopen Delete Remote Branch')
+                # Adapted from Git Graph's deleteRemoteBranch action (see NOTICE).
+                # Delete only the confirmed branch tip, even if the server moved
+                # since the graph's last fetch. Local branches/worktrees stay put.
+                git(root,'-c','push.followTags=false','push','--no-follow-tags','--no-recurse-submodules',
+                    '--force-with-lease='+p['destination']+':'+p['old'],'--delete','--',p['remote'],p['destination'])
+            elif action=='delete':
                 check_branch_deletion(root,name,ref)
                 git(root,'branch','-d','--',name)
             elif action=='rename':
@@ -233,7 +257,7 @@ def branch_operation(request):
                         git(cwd,'-c','merge.autostash=false','merge','--ff-only','--no-autostash',target)
                     else:
                         git(root,'update-ref','-m','Herdr: fast-forward '+name,ref,target,p['old'])
-            results.append({'repository':repo['id'],'name':repo['name'],'ok':True,'state':{'rename':'renamed','push':'pushed','update':'updated','delete':'deleted'}[action]})
+            results.append({'repository':repo['id'],'name':repo['name'],'ok':True,'state':{'rename':'renamed','push':'pushed','update':'updated','delete':'deleted','delete-remote':'deleted'}[action]})
         except Exception as error:
             results.append({'repository':repo['id'],'name':repo['name'],'ok':False,'error':str(error)})
             break
@@ -242,7 +266,7 @@ def branch_operation(request):
 if __name__=='__main__':
     try:
         request=json.loads(sys.argv[1]);action=request.get('action','create')
-        if action in ('update','push','push-plan','rename','delete'):
+        if action in ('update','push','push-plan','rename','delete','delete-remote','delete-remote-plan'):
             print(json.dumps({'ok':True,**branch_operation(request)}))
         elif action=='recover':
             from transfer_changes import folder

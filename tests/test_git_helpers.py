@@ -99,6 +99,73 @@ class GitHelpers(unittest.TestCase):
         self.assertIn('changed', result['error'])
         self.assertTrue(self.git('rev-parse', 'unmerged'))
 
+    def remote_fixture(self, remote='origin'):
+        server = self.folder / remote.replace('/', '-')
+        server.mkdir()
+        self.git('init', '--bare', cwd=server)
+        self.git('remote', 'add', remote, str(server))
+        self.git('push', remote, 'HEAD:refs/heads/feature/topic')
+        return server
+
+    def remote_delete_request(self, name='origin/feature/topic'):
+        plan = self.branch('delete-remote-plan', name, kind='remote')
+        self.assertTrue(plan['ok'], plan)
+        targets = {t['repository']: {k: t[k] for k in ('remote', 'branch', 'urls')} for t in plan['destinations']}
+        return {'kind': 'remote', 'targets': targets}
+
+    def test_remote_delete_removes_only_confirmed_branch_preserving_local_work(self):
+        server = self.remote_fixture('team/origin')
+        other = self.remote_fixture('mirror')
+        self.git('tag', 'feature/topic')
+        self.git('push', 'team/origin', 'refs/tags/feature/topic')
+        tree = self.folder / 'feature-checkout'
+        self.git('worktree', 'add', '-b', 'feature/topic', str(tree))
+        (tree/'file.txt').write_text('staged')
+        self.git('add', '.', cwd=tree)
+        (tree/'file.txt').write_text('unstaged')
+        head = self.git('rev-parse', 'HEAD')
+        result = self.branch('delete-remote', 'team/origin/feature/topic', **self.remote_delete_request('team/origin/feature/topic'))
+        self.assertTrue(result['results'][0]['ok'], result)
+        self.assertEqual(self.git('for-each-ref', 'refs/heads/feature/topic', cwd=server), '')
+        self.assertTrue(self.git('rev-parse', 'refs/tags/feature/topic', cwd=server))
+        self.assertTrue(self.git('rev-parse', 'refs/heads/feature/topic', cwd=other))
+        self.assertEqual(self.git('rev-parse', 'refs/heads/feature/topic'), head)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+        self.assertEqual(self.git('show', ':file.txt', cwd=tree), 'staged')
+        self.assertEqual((tree/'file.txt').read_text(), 'unstaged')
+
+    def test_remote_delete_refuses_changed_server_tip_or_destination(self):
+        server = self.remote_fixture()
+        request = self.remote_delete_request()
+        old = self.git('rev-parse', 'refs/remotes/origin/feature/topic')
+        (self.repo/'new.txt').write_text('new commit')
+        self.git('add', '.'); self.git('commit', '-m', 'server advanced')
+        new = self.git('rev-parse', 'HEAD')
+        # Publishing objects directly avoids refreshing this checkout's tracking ref.
+        self.git('push', str(server), 'HEAD:refs/heads/feature/topic')
+        self.assertEqual(self.git('rev-parse', 'refs/remotes/origin/feature/topic'), old)
+        refused = self.branch('delete-remote', 'origin/feature/topic', **request)
+        self.assertFalse(refused['results'][0]['ok'], refused)
+        self.assertEqual(self.git('rev-parse', 'refs/heads/feature/topic', cwd=server), new)
+        other = self.remote_fixture('mirror')
+        self.git('remote', 'set-url', '--push', 'origin', str(other))
+        refused = self.branch('delete-remote', 'origin/feature/topic', **request)
+        self.assertIn('destination changed', refused['error'])
+        self.assertTrue(self.git('rev-parse', 'refs/heads/feature/topic', cwd=other))
+
+    def test_remote_delete_requires_remote_kind_confirmation_and_current_snapshot(self):
+        server = self.remote_fixture()
+        self.assertIn('Select a remote branch', self.branch('delete-remote', 'main')['error'])
+        self.assertIn('destination changed', self.branch('delete-remote', 'origin/feature/topic', kind='remote')['error'])
+        request = self.remote_delete_request()
+        result = self.helper('workbench-branches', 'create_workspace.py', {
+            'action': 'delete-remote', 'name': 'origin/feature/topic', **request,
+            'repositories': [{**self.identity, 'expected': '0'*40}]})
+        self.assertIn('changed', result['error'])
+        self.assertTrue(self.git('rev-parse', 'refs/heads/feature/topic', cwd=server))
+        self.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/feature/topic')
+        self.assertIn('HEAD alias', self.branch('delete-remote-plan', 'origin/HEAD', kind='remote')['error'])
+
     def test_worktree_removal_refuses_primary_and_changed_confirmation(self):
         member = {'repository': self.identity['id'], 'root': str(self.repo), 'cwd': str(self.repo), 'name': 'project'}
         result = self.helper('workbench-worktrees', 'delete_worktree.py', {'action': 'plan', 'members': [member]})

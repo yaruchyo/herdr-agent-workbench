@@ -231,8 +231,9 @@ is kept in module memory. Shared `git-environment-revisions` contains invalidati
 counters so Reload reaches all generated consumers. Direct Git and workspace
 Update/Push helpers use the same adapter; local scans and graph work keep `exec`.
 `python-helper.js` accepts an optional executor for those workspace operations.
-Commit and Push queues the existing captured-checkout push dialogs after the local
-commits, with target-specific previews and a configured-remote selector.
+Commit and Push retains captured-checkout/index validation and delegates push
+policy to Git. A single pre-commit dialog collects destination choices only for
+repositories with multiple remotes; Git default passes no remote or refspec.
 
 Three small shared mechanisms use the same generated-copy distribution:
 `git-operation.js` owns busy-token publication/release (callers retain admission

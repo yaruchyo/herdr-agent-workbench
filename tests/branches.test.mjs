@@ -2,6 +2,7 @@ import './herdr-loader.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 const { default: GitToolWindow } = await import('../mods/workbench-branches/main.js');
+const {branchMenuActions}=await import('../mods/workbench-branches/branches.js');
 
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(setImmediate); };
 
@@ -83,4 +84,26 @@ test('Fetch failure survives local refresh state and never leaks to a different 
     if(move)assert.equal(view.actionError,null);else assert.match(view.actionError,/Fetch failed for repo.*Permission denied/);
     assert.equal(view.error,null);
   }
+});
+
+test('remote deletion is reachable but waits for exact-target confirmation and rejects a stale project',async()=>{
+  const repository={id:'/repo/.git',root:'/repo',name:'repo',worktrees:[]};
+  const branch={kind:'remote',name:'origin/feature',members:[{repository,ref:{hash:'abc'},worktrees:[]}]};
+  assert.ok(branchMenuActions(branch).some(a=>a.id==='delete-remote'&&a.enabled));
+  assert.equal(branchMenuActions({kind:'local',name:'feature'}).some(a=>a.id==='delete-remote'),false);
+  const calls=[],tasks=[],destinations=[{repository:repository.id,name:'repo',remote:'origin',branch:'feature',urls:['ssh://host/repo']}];
+  globalThis.testHerdr={state:new Map([['agent-workbench.project','A'],['agent-workbench.projects',[{id:'A',root:'/repo'}]],
+    ['agent-workbench.repositories',{A:{repositories:[repository]}}]]),run(){},readTextFile:async()=>'',exec:async(_command,args)=>{
+      const request=JSON.parse(args.at(-1));calls.push(request);return {code:0,stdout:JSON.stringify({ok:true,destinations})};
+    }};
+  const view=Object.assign(Object.create(GitToolWindow.prototype),{groups:[branch],context:'A',key:()=> 'A',begin:()=>true,end(){},refresh(){},name:{blur(){}},remote:{blur(){}}});
+  const cx={notify(){},spawn(fn){tasks.push(fn(cx));}};
+  view.menuAction({branch,context:'A'},'delete-remote',cx);await Promise.all(tasks);
+  assert.deepEqual(calls.map(c=>c.action),['delete-remote-plan']);
+  assert.equal(view.dialog.kind,'delete-remote');assert.deepEqual(view.dialog.destinations,destinations);
+  view.branchOperation=(...args)=>calls.push(args);
+  view.submitDialog(cx);
+  assert.equal(calls[1][0],'delete-remote');
+  assert.deepEqual(calls[1][3],{targets:{'/repo/.git':{remote:'origin',branch:'feature',urls:['ssh://host/repo']}}});
+  view.key=()=> 'B';view.submitDialog(cx);assert.equal(calls.length,2);
 });

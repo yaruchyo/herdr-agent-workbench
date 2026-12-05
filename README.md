@@ -74,6 +74,9 @@ Herdr's app home.
   A failed switch attempts recovery. Services shows actual checkout, credentials
   (masked), logs, Restart and stack Start/Stop/Retry. Application startup costs
   remain application costs; this runner does not patch them away.
+  For a partial workspace, `herdr-run map-workspace NAME --project ROOT
+  --checkout REPO=ABSOLUTE_PATH ...` records every service's checkout explicitly.
+  This lets a frontend feature reuse the primary APIs on later Worktrees selections.
 - Drag the divider to resize the editor and terminal regions.
 
 The Project editor saves local edits automatically. Markdown files support source,
@@ -82,11 +85,15 @@ opens its diff; checkboxes stage changes. Commit uses the staged index.
 
 ### Git authentication and push destinations
 
-The Commit header's branch menu offers Push, Update, Rename and branch deletion.
-Rename is local; deleting a remote branch explicitly names its remote and asks for
-confirmation. The Push dialog lets you select a configured remote when several
-exist. Commit and Push opens that same dialog after committing (one per committed
-repository); cancelling a push keeps the local commit.
+Branch actions live in the Git panel. The checked-out branch has a green icon and
+a bold name. Right-click a remote branch for **Delete Remote Branch…**; confirmation
+lists its repository, remote and branch. A changed remote tip is refused, and local
+branches/worktrees are retained. The Push destination dialog lets you select a configured remote when
+several exist. Commit and Push uses ordinary `git push`; only repositories with
+multiple remotes get a destination choice before committing. Its **Git default**
+option preserves Git's configured remote, refspecs and push policy; choosing a
+remote passes only that remote to Git. The workbench does not add `-u` or a forced
+same-name refspec to Commit and Push. A failed push keeps the local commit.
 
 Network Git actions use native Git/SSH and your existing SSH configuration and
 credential helpers. A working inherited SSH agent is reused. Otherwise, the
@@ -96,7 +103,7 @@ shells are sh, bash, zsh, dash, ksh and fish. Shell startup scripts run as your 
 and should reuse an agent rather than starting a new one on each shell launch.
 `HERDR_ENVIRONMENT_READER=1` identifies these background shell reads.
 
-Use **Reload Git environment** in the Commit branch menu or Git error bar after
+Use **Reload Git environment** in the Git error bar after
 changing your agent, then retry the operation. An authentication failure also
 invalidates that panel's cache for the next attempt. Git writes are never retried
 automatically. Keys/passphrases remain with SSH or your password manager; the

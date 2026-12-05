@@ -71,7 +71,7 @@ isolated execution; changing it in one CLI does not reconfigure Herdr's process.
 
 | Directory | Content |
 | --- | --- |
-| `registrations/` | Canonical project path and full named service definitions |
+| `registrations/` | Canonical project path, full service definitions and explicit named preview checkout mappings |
 | `prepared/` | Dependency-check/preparation receipts per project/service/checkout |
 | `stacks/` | Requested/actual/last-good launches, intent, generation, transition and timings |
 
@@ -99,7 +99,9 @@ file, database, package installation or external side effect.
 4. `services.js` observes the project stack. If desired state is running, it calls
    `up --if-running --from-herdr --project ... --workspace ... --checkout ...
    --generation ...`.
-5. The runner records intent under the state lock, serializes activation under
+5. The CLI completes partial selections only from an explicitly saved
+   `map-workspace` mapping, rejecting mismatched supplied service paths. Unmapped
+   partial workspaces still fail. The runner records intent under the state lock, serializes activation under
    the operation lock, and rejects stale request generations.
 6. Prepare validates declared paths/configuration, adopts a checked installation
    or executes its registered setup. Current-request checks occur around stages;

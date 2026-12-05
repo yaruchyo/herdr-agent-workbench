@@ -58,10 +58,11 @@ export default class CommitFixture extends View {
     if(mode==='rollback')git.rollbackDialog={paths:['sample'],root:git.root,on:null,files:[{path:'sample',token:'fixture'}]};
     if(mode==='grouping')git.groupingOpen=true;
     if(mode==='menu')git.changeMenu(null,cx);
-    if(mode==='branch-menu'){
-      git.branches.menuLocation={root:'/fixture',on:null,workspace:activeWorkspaceKey()};git.branches.open=true;
-      git.branches.refs={local:[{kind:'local',name:'main',current:true,upstream:'origin/main'}],remote:[{kind:'remote',name:'origin/main',remote:'origin',short:'main'}],tags:[]};
-      git.branches.remotes=['origin','mirror'];git.branches.fetchNote='Fetch failed: Permission denied (publickey).';
+    if(mode==='commit-push'){
+      git.size={width:1000,height:640};
+      git.branches.dialog={kind:'commit-push',location:{root:'/fixture',on:null,workspace:activeWorkspaceKey()},
+        choices:[{member:{cwd:'/fixture',name:'Frontend'},remotes:['origin','mirror'],selected:null},
+          {member:{cwd:'/fixture/backend',name:'Backend'},remotes:['upstream','fork'],selected:'fork'}]};
     }
     if(mode==='push'||mode==='push-remotes'||mode==='push-error'){
       git.size={width:1000,height:640};

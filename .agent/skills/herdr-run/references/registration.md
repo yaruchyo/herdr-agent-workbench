@@ -22,6 +22,7 @@ are placeholders, not paths to create automatically.
 | `herdr-run status --json` | Machine-readable status; details can include secrets |
 | `herdr-run show --project /work/app` | Read the local registration, not runtime state |
 | `herdr-run register ... -- COMMAND ARG...` | Merge a named definition into the local registration; no launch |
+| `herdr-run map-workspace NAME --project ROOT --checkout REPO=PATH ...` | Save a complete preview mapping locally; no launch or Git changes |
 | `herdr-run prepare /work/features/a --project /work/app` | Validate/prepare a workspace without switching preview |
 | `herdr-run up /work/features/a --project /work/app` | Prepare and activate that workspace |
 | `herdr-run restart --project /work/app` | Restart the active or last-good workspace using the current registration |
@@ -60,6 +61,24 @@ Every registered repo must map to a member. Do not silently fill a missing
 feature component with the primary checkout. An unchanged baseline component
 is acceptable when explicitly selected and recorded. Existing agent sessions
 stay where they were launched.
+
+For a frontend-only worktree that intentionally reuses the main API, save the
+complete mapping once using the workspace name displayed in Herdr:
+
+```sh
+herdr-run map-workspace feature-a --project /work/app \
+  --checkout backend=/work/app/backend \
+  --checkout frontend=/work/app/.worktrees/feature-a/frontend
+```
+
+The registration's `workspaces` map supplies the explicitly recorded missing
+components when Herdr selects that workspace. Any supplied service checkout must
+match the saved mapping; a same-named workspace in a different location is rejected.
+Re-run the command to replace a mapping after moving a checkout. New/unmapped
+workspaces still require complete service mappings. Missing mapped directories fail
+before stopping servers. Normal service re-registration preserves these mappings.
+`herdr-run up --project /work/app --workspace feature-a` activates a saved mapping;
+`prepare` with the same flags verifies it without switching the running preview.
 
 ## Python example
 

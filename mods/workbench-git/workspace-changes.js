@@ -88,7 +88,20 @@ export function groupedChanges(files,collapsed,query='',options,root='') {
 }
 function stageState(files){return files.every(f=>f.staged==='all')?'all':files.every(f=>f.staged==='none')?'none':'some';}
 
-export async function commitWorkspace(exec,snapshots,message) {
+// Ordinary Commit and Push delegates destination/refspec policy to Git. An
+// explicit configured remote changes only the remote, never the upstream/refspec.
+export async function pushMember(exec,member,remote=null) {
+  const options={cwd:member.cwd,on:member.on,timeout:120000};
+  if(remote!==null){
+    const configured=await exec('git',['remote'],options);
+    if(configured.code||!configured.stdout.trim().split('\n').includes(remote))throw Error('Remote changed; choose the push destination again.');
+  }
+  const branch=await exec('git',['branch','--show-current'],options);
+  if(branch.code||branch.stdout.trim()!==member.branch)throw Error('Checkout branch changed; review before pushing.');
+  return exec('env',['GIT_TERMINAL_PROMPT=0','git','push',...(remote===null?[]:['--',remote])],options);
+}
+
+export async function commitWorkspace(exec,snapshots,message,push=null) {
   const results=[];
   // Preflight every target before the first write. No fallback to another root.
   for(const snapshot of snapshots){
@@ -102,6 +115,12 @@ export async function commitWorkspace(exec,snapshots,message) {
       const result=await exec('git',['commit','-m',message],{cwd:target.cwd,on:target.on,timeout:120000});
       if(result.code)throw Error(result.stderr||result.stdout);
       results.push({name:target.name,cwd:target.cwd,ok:true,message:result.stdout.split('\n')[0]});
+      if(push){
+        try {
+          const sent=await push(target);
+          if(sent.code)results[results.length-1].pushError=sent.stderr||sent.stdout||'Push failed';
+        }catch(error){results[results.length-1].pushError=String(error.message||error);}
+      }
     }catch(error){results.push({name:target.name,cwd:target.cwd,ok:false,message:String(error.message||error)});break;}
   }
   return results;

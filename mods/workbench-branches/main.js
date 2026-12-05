@@ -252,6 +252,10 @@ export default class GitToolWindow extends View {
       if(!d.from.members.some(m=>m.worktrees?.length))this.branchOperation('delete',d.from,cx);
       return;
     }
+    if(d.kind==='delete-remote'){
+      this.branchOperation('delete-remote',d.from,cx,{targets:Object.fromEntries(d.destinations.map(t=>[t.repository,{remote:t.remote,branch:t.branch,urls:t.urls}]))});
+      return;
+    }
     const value=this.name.value().trim();if(!value)return;
     if(d.kind==='rename')this.branchOperation('rename',d.from,cx,{newName:value});
     else if(d.kind==='push'){
@@ -269,6 +273,12 @@ export default class GitToolWindow extends View {
     this.actionError=null;this.createError=null;
     cx.spawn(async cx=>{try{
       const request={action,name:branch.name,kind:branch.kind,repositories,...options};
+      if(action==='delete-remote'&&!options.targets){
+        const plan=await workspaceOperation({...request,action:'delete-remote-plan'},project.on);
+        if(context!==this.key())return;
+        this.dialog={kind:'delete-remote',project:project.id,context,from:branch,destinations:plan.destinations};
+        this.name.blur();this.remote.blur();return;
+      }
       if(action==='push'&&!options.targets){
         const plan=await workspaceOperation({...request,action:'push-plan'},project.on);
         if(context!==this.key())return;
@@ -284,7 +294,7 @@ export default class GitToolWindow extends View {
       if(context!==this.key())return;
       const failed=result.results.filter(r=>!r.ok),completed=result.results.filter(r=>r.ok).map(r=>r.name);
       this.actionError=failed.length?`${completed.length?'Completed: '+completed.join(', ')+'. ':''}${failed.map(r=>r.name+': '+r.error).join('\n')}`:null;
-      if(action==='delete'&&failed.length){const untouched=repositories.filter(r=>!result.results.some(done=>done.repository===r.id));if(untouched.length)this.actionError+='\nNot attempted: '+untouched.map(r=>r.name).join(', ');}
+      if((action==='delete'||action==='delete-remote')&&failed.length){const untouched=repositories.filter(r=>!result.results.some(done=>done.repository===r.id));if(untouched.length)this.actionError+='\nNot attempted: '+untouched.map(r=>r.name).join(', ');}
       this.dialog=null;this.name.blur();this.remote.blur();
     }catch(error){if(context===this.key()){this.actionError=String(error.message||error);if(this.dialog)this.createError=this.actionError;}}
       finally{this.end();put('refresh',Date.now());refreshRepositories();this.refresh(cx);cx.notify();}
@@ -415,7 +425,7 @@ export default class GitToolWindow extends View {
          .child(this.button('cancel-path-choice','Cancel',cx=>{this.checkoutChoice=null;cx.notify();})))))
       .child(Popup.new('new-branch-popup',anchor).absolute().top(WORKSPACE.outerInset).left(WORKSPACE.outerInset).anchor('top_left').when(Boolean(this.dialog),e=>e.content(v_flex().w(420).p(12).gap(10).rounded(RADIUS.panel).bg(t.popover).border_1().border_color(t.border)
         .on_key_down((event,cx)=>{if(event.key==='escape'&&!this.busy){this.dialog=null;this.name.blur();this.remote.blur();cx.stop_propagation();cx.notify();}})
-        .child(div().font_semibold().child(this.dialog.kind==='delete'?'Delete Branch?':this.dialog.kind==='rename'?'Rename branch':this.dialog.kind==='push'?'Push destination':'New branch from selected branch'))
+        .child(div().font_semibold().child(this.dialog.kind==='delete-remote'?'Delete Remote Branch?':this.dialog.kind==='delete'?'Delete Branch?':this.dialog.kind==='rename'?'Rename branch':this.dialog.kind==='push'?'Push destination':'New branch from selected branch'))
         .child(div().text_size(11).child((this.dialog.kind==='create'?'From: ':'Branch: ')+(this.dialog.from?.name||'each repository’s main-checkout HEAD')))
         .when(this.dialog.kind==='push',e=>e.children(this.dialog.destinations.map((target,index)=>v_flex().gap(4)
           .child(div().text_size(11).child(target.name+' → '+(target.selected||'No configured remote')))
@@ -427,8 +437,15 @@ export default class GitToolWindow extends View {
               .child(div().text_size(10).truncate().tooltip(m.repository.root).child(m.repository.root))
               .children((m.worktrees||[]).map(w=>div().text_size(11).text_color(t.ansi3).child('Checked out: '+w.path))))))
           .child(div().text_size(11).text_color(t.dim).child('Working directories and remote branches are kept.')))
-        .when(this.dialog.kind!=='delete',e=>e.child(field(this.name))).when(Boolean(this.createError),e=>e.child(div().text_color(t.ansi1).child(this.createError)))
-        .child(h_flex().gap(6).child(this.button('create-branch',this.busy?'Working…':this.dialog.kind==='delete'?'Delete Branch':this.dialog.kind==='rename'?'Rename':this.dialog.kind==='push'?'Push':'Create',cx=>this.submitDialog(cx),false,
+        .when(this.dialog.kind==='delete-remote',e=>e
+          .child(div().text_size(11).child('Delete the branch on the following remote destinations? This affects everyone using them.'))
+          .child(v_flex().id('delete-remote-destinations').max_h(220).overflow_y_scrollbar().gap(6)
+            .children(this.dialog.destinations.map(t=>v_flex().gap(3)
+              .child(div().font_semibold().child(t.name))
+              .child(div().text_size(11).child(`Remote: ${t.remote} · Branch: ${t.branch}`)))))
+          .child(div().text_size(11).text_color(t.dim).child('Local branches and worktrees are kept.')))
+        .when(!['delete','delete-remote'].includes(this.dialog.kind),e=>e.child(field(this.name))).when(Boolean(this.createError),e=>e.child(div().text_color(t.ansi1).child(this.createError)))
+        .child(h_flex().gap(6).child(this.button('create-branch',this.busy?'Working…':this.dialog.kind==='delete-remote'?'Delete Remote Branch':this.dialog.kind==='delete'?'Delete Branch':this.dialog.kind==='rename'?'Rename':this.dialog.kind==='push'?'Push':'Create',cx=>this.submitDialog(cx),false,
           !this.busy&&(this.dialog.kind!=='delete'||!this.dialog.from.members.some(m=>m.worktrees?.length))&&(this.dialog.kind!=='push'||this.dialog.destinations.every(t=>t.remotes.includes(t.selected)))))
           .child(this.button('cancel-branch','Cancel',cx=>{if(!this.busy){this.dialog=null;this.name.blur();this.remote.blur();cx.notify();}}))))))
       .when(Boolean(this.actionError||this.error),e=>e.child(h_flex().h(24).flex_none().gap(6)

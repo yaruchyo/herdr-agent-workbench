@@ -43,6 +43,9 @@ code serving through healthy processes, with its working edits preserved.
 - Registering a service does not start it. `up` activates the whole registered
   stack; a background agent should not take over another workspace's preview
   merely to check its own changes.
+- Partial workspaces can use `herdr-run map-workspace` to explicitly record every
+  service checkout, including approved primary dependencies. The runner fills only
+  saved mappings and rejects same-named workspaces with conflicting checkout paths.
 - Project files are optional. Registrations, preparation receipts and launch
   state normally live in `~/.local/state/herdr-run/`.
 
