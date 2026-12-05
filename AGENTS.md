@@ -3,6 +3,9 @@
 This folder is the editable source for the Herdr workbench. Run `./install.sh`
 to generate shared modules, compile the macOS helper, install, and check the mods.
 
+For `herdr-run` setup, worktree previews, startup optimization, or runner changes,
+read [.agent/skills/herdr-run/SKILL.md](.agent/skills/herdr-run/SKILL.md).
+
 ## Read first
 
 - Read the target Herdr home's `AGENTS.md` and `AGENTS.local.md` for the installed
