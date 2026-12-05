@@ -1,5 +1,6 @@
 import {readTextFile,appHome} from 'herdr';
 import {runPythonHelper} from './python-helper.js';
+import {gitExec,reloadGitEnvironment} from './git-exec.js';
 export async function gitData(request,on=null){
   if(request.repository){
     const {id,root,name}=request.repository;
@@ -15,5 +16,8 @@ export async function workspaceOperation(request,on=null){
   const source=await readTextFile(`${appHome()}/mods/workbench-branches/create_workspace.py`);
   const transfer=await readTextFile(`${appHome()}/mods/workbench-branches/transfer_changes.py`);
   const bootstrap='import types,sys\nm=types.ModuleType("transfer_changes")\nsys.modules["transfer_changes"]=m\nexec('+JSON.stringify(transfer)+',m.__dict__)\n'+source;
-  return runPythonHelper(['-c',bootstrap,JSON.stringify(request)],{on,timeout:600000});
+  const result=await runPythonHelper(['-c',bootstrap,JSON.stringify(request)],{on,timeout:600000},
+    ['update','push'].includes(request.action)?gitExec:undefined);
+  if(result.results?.some(r=>!r.ok&&/Permission denied|authentication failed|sign_and_send_pubkey/i.test(r.error||'')))reloadGitEnvironment(on);
+  return result;
 }

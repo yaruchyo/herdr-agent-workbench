@@ -24,6 +24,9 @@ test('Python transport retains flags, remote target, cwd, timeout and response e
   const args=['-B','-c','source','{}'],options={on:'remote',cwd:'/captured',timeout:90000};
   assert.deepEqual(await runPythonHelper(args,options),{ok:true,results:[1]});
   assert.deepEqual(calls,[['python3',args,options]]);
+  const custom=[];
+  await runPythonHelper(args,options,async(...call)=>{custom.push(call);return {code:0,stdout:'{"ok":true}'};});
+  assert.deepEqual(custom,[['python3',args,options]]);
   testHerdr.exec=async()=>({code:1,stderr:'cannot start',stdout:''});
   await assert.rejects(runPythonHelper(args,options),/cannot start/);
   testHerdr.exec=async()=>({code:0,stdout:'{"ok":false,"error":"stale snapshot"}'});

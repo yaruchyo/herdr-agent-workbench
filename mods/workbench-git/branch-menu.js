@@ -9,6 +9,9 @@ import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
 import { exec, notify, run, shared, setShared } from "herdr";
 import { REF_FORMAT, COMMIT_FORMAT, parseRefs, recentBranches, menuRows, branchActions, updateStep, blockedFiles, gitError, worktreeFolder, pushTarget, parseCommit, parseNameStatus } from "./branches.js";
 import { buildTree, flattenTree } from "./tree.js";
+import {gitExec,reloadGitEnvironment} from './git-exec.js';
+import {activeWorkspace,activeWorkspaceKey} from './workspaces.js';
+import {refreshRepositories} from './repositories.js';
 
 // As in main.js: reads write nothing under .git, so the folder watch stays quiet.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", "-c", "core.quotePath=false"];
@@ -54,10 +57,15 @@ export class BranchMenu {
     this.focus = cx.focus_handle();
   }
 
-  read(args) { return exec("git", [...READ, ...args], { cwd: this.host.root, on: this.host.on }); }
-  write(args) {
-    if (!this.host.matchesReview()) throw new Error("The selected worktree is refreshing. Try again when its changes have loaded.");
-    return exec("env", [...QUIET, "git", ...args], { cwd: this.host.root, on: this.host.on });
+  location() { return this.operationTarget||this.dialog?.location||this.menuLocation||{root:this.host.root,on:this.host.on,workspace:activeWorkspaceKey()}; }
+  validTarget(target) {
+    return target?.workspace===activeWorkspaceKey()&&Boolean(activeWorkspace()?.members.some(m=>m.cwd===target.root&&(m.on||null)===(target.on||null)));
+  }
+  read(args, target=this.location()) { return exec("git", [...READ, ...args], { cwd: target.root, on: target.on }); }
+  write(args, target=this.location()) {
+    if (!this.validTarget(target)) throw new Error("The selected workspace changed. Reopen the branch action.");
+    const execute=['fetch','push'].includes(args[0])?gitExec:exec;
+    return execute("env", [...QUIET, "git", ...args], { cwd: target.root, on: target.on,timeout:120000 });
   }
 
   // One write; a failure throws with what went wrong. An autostash that came
@@ -74,7 +82,8 @@ export class BranchMenu {
 
   toggle(cx) {
     if (this.open) return this.close(cx);
-    if (!this.host.root) return;
+    if (!this.host.root||this.host.busy||!this.host.matchesReview()) return;
+    this.menuLocation={root:this.host.root,on:this.host.on,workspace:activeWorkspaceKey()};
     this.open = true; this.sub = null; this.subIndex = null; this.highlight = null; this.fetchNote = null;
     this.query = ""; this.search.set_value(""); this.search.focus();
     this.loadRefs(cx);
@@ -89,22 +98,23 @@ export class BranchMenu {
 
   loadRefs(cx) {
     if (!this.host.root) return;
+    const target=this.location();
     cx.spawn(async (cx) => {
-      try { await this.readRefs(); }
-      catch (e) { this.fetchNote = `Couldn't read branches: ${e?.message ?? e}`; }
+      try { await this.readRefs(target); }
+      catch (e) { if(this.validTarget(target))this.fetchNote = `Couldn't read branches: ${e?.message ?? e}`; }
       cx.notify();
     });
   }
 
-  async readRefs() {
-    const root=this.host.root,on=this.host.on;
+  async readRefs(target=this.location()) {
+    const request=this.refsRequest=(this.refsRequest||0)+1;
     const [refs, remotes, reflog] = await Promise.all([
-      this.read(["for-each-ref", `--format=${REF_FORMAT}`, "refs/heads", "refs/remotes", "refs/tags"]),
-      this.read(["remote"]),
-      this.read(["reflog", "--format=%gs", "-n", "500"]),
+      this.read(["for-each-ref", `--format=${REF_FORMAT}`, "refs/heads", "refs/remotes", "refs/tags"],target),
+      this.read(["remote"],target),
+      this.read(["reflog", "--format=%gs", "-n", "500"],target),
     ]);
     if (refs.code !== 0) throw new Error(gitError(refs.stderr));
-    if(root!==this.host.root||on!==this.host.on)return;
+    if(!this.validTarget(target)||request!==this.refsRequest)throw Error('Branch context changed while reading branches');
     this.refs = parseRefs(refs.stdout);
     this.remotes = remotes.stdout.split("\n").filter(Boolean);
     const current = this.current()?.name ?? "";
@@ -115,6 +125,7 @@ export class BranchMenu {
   // Commit and Push: the push dialog for the checked-out branch, once its refs are read.
   pushCurrent(cx) {
     const root=this.host.root,on=this.host.on;
+    this.menuLocation={root,on,workspace:activeWorkspaceKey()};
     cx.spawn(async (cx) => {
       try { await this.readRefs(); }
       catch (e) { return notify({ title: "Couldn't read branches", body: String(e?.message ?? e), level: "error" }); }
@@ -126,17 +137,37 @@ export class BranchMenu {
 
   find(ref) { return [...this.refs.local, ...this.refs.remote, ...this.refs.tags].find((r) => r.kind === ref.kind && r.name === ref.name); }
 
+  pushCheckouts(members,cx) {
+    this.pushQueue=members.map(member=>({root:member.cwd,on:member.on,branch:member.branch,workspace:activeWorkspaceKey()}));
+    this.nextPush(cx);
+  }
+  nextPush(cx) {
+    const target=this.pushQueue?.shift();
+    if(!target)return;
+    cx.spawn(async cx=>{
+      try {
+        if(!this.validTarget(target))throw Error('Workspace changed; push the committed branches from their new workspace.');
+        await this.readRefs(target);
+        const ref=this.current();
+        if(!ref||target.branch&&ref.name!==target.branch)throw Error('Checkout branch changed; reopen Push.');
+        this.openPush(ref,cx,target);
+      } catch(error) { this.pushQueue=[];notify({title:'Could not prepare Push',body:String(error.message||error),level:'error'}); }
+      cx.notify();
+    });
+  }
+
   // Quietly on opening, or from the button. Only refs change, so the tab isn't busy.
   fetch(cx, quiet) {
-    if (this.fetching) return;
+    if (this.fetching||this.host.busy) return;
+    const target=this.location();
     this.fetching = true; this.fetchNote = null;
     cx.spawn(async (cx) => {
       try {
-        const r = await this.write(["fetch", "--all", "--prune"]);
+        const r = await this.write(["fetch", "--all", "--prune"],target);
         if (r.code !== 0) throw new GitFailure(r);
         if (!quiet) notify({ title: "Fetched", level: "success", timeout: 2000 });
       } catch (e) {
-        if (quiet) this.fetchNote = `Fetch failed: ${String(e?.message ?? e).split("\n")[0]}`;
+        if (quiet) { if(this.validTarget(target))this.fetchNote = `Fetch failed: ${String(e?.message ?? e).split("\n")[0]}`; }
         else notify({ title: "Fetch failed", body: String(e?.message ?? e), level: "error" });
       } finally { this.fetching = false; this.loadRefs(cx); cx.notify(); }
     });
@@ -145,8 +176,9 @@ export class BranchMenu {
 
   // Runs `work` with the tab busy and the menu closed. Failures become a toast;
   // `after` runs once it succeeded and the tab is free again.
-  perform(label, work, cx, after = null) {
-    if (this.host.busy || !this.host.root) return;
+  perform(label, work, cx, after = null, target=this.location()) {
+    if (this.host.busy || !this.validTarget(target)) return;
+    this.operationTarget={...target};
     this.host.busy = true; this.open = false; this.sub = null; this.stashClash = false;
     cx.spawn(async (cx) => {
       let ok = false;
@@ -156,7 +188,7 @@ export class BranchMenu {
         else notify({ title: `${label} failed`, body: String(e?.message ?? e), level: "error" });
       } finally {
         if (this.stashClash) notify({ title: "Your uncommitted changes clash", body: "Putting them back left conflict markers in some files. A copy is kept: see git stash list.", level: "warning" });
-        this.host.busy = false; this.host.refresh(cx); this.loadRefs(cx); cx.notify();
+        this.operationTarget=null;this.host.busy = false;refreshRepositories(); this.host.refresh(cx); this.loadRefs(cx); cx.notify();
       }
       if (ok && after) after(cx);
     });
@@ -254,25 +286,44 @@ export class BranchMenu {
     }, cx);
   }
 
-  openPush(ref, cx) {
+  openPush(ref, cx, location=this.location()) {
     const target = pushTarget(ref, this.remotes);
-    if (!target) return notify({ title: "No remote to push to", body: "Add one with git remote add.", level: "info" });
+    if (!target) { this.pushQueue=[];return notify({ title: "No remote to push to", body: "Add one with git remote add.", level: "info" }); }
     // Commits are counted against the branch Push goes to, which may not be the
     // upstream (a renamed branch keeps its old one) and may not exist yet.
-    const isNew = !this.refs.remote.some((r) => r.name === `${target.remote}/${target.branch}`), tracked = !isNew;
-    this.ask({ kind: "push", ref, target, isNew, tracked, force: false, tags: false, tagMode: "all", menu: null, commits: null, total: 0, selected: null, info: {}, collapsed: new Set() }, null, cx);
+    this.ask({ kind: "push", location,ref, target, remotes:[...this.remotes], remoteRefs:[...this.refs.remote], force: false, tags: false, tagMode: "all", menu: null, commits: null, total: 0, selected: null, info: {}, collapsed: new Set() }, null, cx);
+    this.loadPush(cx);
+  }
+
+  selectPushRemote(remote,cx) {
+    const d=this.dialog;
+    if(d?.kind!=='push'||!d.remotes.includes(remote))return;
+    d.target=pushTarget(d.ref,d.remotes,remote);d.menu=null;d.force=false;
+    this.loadPush(cx);
+  }
+
+  loadPush(cx) {
+    const d=this.dialog,{ref,target,location}=d;
+    d.isNew=!d.remoteRefs.some(r=>r.name===`${target.remote}/${target.branch}`);d.tracked=!d.isNew;
+    d.commits=null;d.error=null;d.selected=null;d.info={};
+    const request=d.request=(d.request||0)+1;
     cx.spawn(async (cx) => {
-      const range = tracked ? [`${target.remote}/${target.branch}..${ref.name}`] : [ref.name, "--not", "--remotes"];
-      const [log, count] = await Promise.all([
-        this.read(["log", "--format=%h%x00%s", "-n", "50", ...range, "--"]),
-        this.read(["rev-list", "--count", ...range, "--"]),
-      ]);
-      if (this.dialog?.kind !== "push") return;
-      this.dialog.commits = log.stdout.split("\n").filter(Boolean).map((line) => { const [hash, subject] = line.split("\0"); return { hash, subject }; });
-      this.dialog.total = Number(count.stdout.trim()) || 0;
-      if (this.dialog.commits.length) this.pickCommit(this.dialog.commits[0].hash, cx);
+      try {
+        const range = d.tracked ? [`refs/remotes/${target.remote}/${target.branch}..refs/heads/${ref.name}`] : [`refs/heads/${ref.name}`, "--not", "--remotes"];
+        const [log,count,head]=await Promise.all([
+          this.read(["log", "--format=%h%x00%s", "-n", "50", ...range, "--"],location),
+          this.read(["rev-list", "--count", ...range, "--"],location),
+          this.read(['rev-parse','--verify',`refs/heads/${ref.name}`],location)]);
+        if(this.dialog!==d||request!==d.request||!this.validTarget(location))return;
+        for(const r of [log,count,head])if(r.code)throw new GitFailure(r);
+        d.head=head.stdout.trim();
+        d.commits=log.stdout.split("\n").filter(Boolean).map(line=>{const [hash,subject]=line.split('\0');return {hash,subject};});
+        d.total=Number(count.stdout.trim())||0;
+        if(d.commits.length)this.pickCommit(d.commits[0].hash,cx);
+      } catch(error) { if(this.dialog===d&&request===d.request)d.error=String(error.message||error); }
       cx.notify();
     });
+    cx.notify();
   }
 
   // The push dialog's selected commit; its files and message are read once.
@@ -285,8 +336,8 @@ export class BranchMenu {
     d.info[hash] = { loading: true };
     cx.spawn(async (cx) => {
       const [show, files] = await Promise.all([
-        this.read(["show", "--no-patch", `--format=${COMMIT_FORMAT}`, "--date=format-local:%d.%m.%y at %H:%M", hash, "--"]),
-        this.read(["diff-tree", "--root", "-r", "--no-commit-id", "--name-status", "--no-renames", "-z", hash, "--"]),
+        this.read(["show", "--no-patch", `--format=${COMMIT_FORMAT}`, "--date=format-local:%d.%m.%y at %H:%M", hash, "--"],d.location),
+        this.read(["diff-tree", "--root", "-r", "--no-commit-id", "--name-status", "--no-renames", "-z", hash, "--"],d.location),
       ]);
       d.info[hash] = { ...parseCommit(show.stdout), files: parseNameStatus(files.stdout) };
       cx.notify();
@@ -296,7 +347,7 @@ export class BranchMenu {
   remove(ref, cx) {
     if (ref.kind === "remote") {
       return this.ask({ kind: "confirm", title: `Delete ${ref.name} on the server?`, body: `This removes the branch from ${ref.remote} for everyone who uses it.`, button: "Delete",
-        run: (cx) => this.perform("Delete", async () => { await this.git(["push", ref.remote, "--delete", ref.short]); return `Deleted ${ref.name}`; }, cx) }, null, cx);
+        run: (cx) => this.perform("Delete", async () => { await this.git(["push", "--delete", '--',ref.remote, `refs/heads/${ref.short}`]); return `Deleted ${ref.name}`; }, cx) }, null, cx);
     }
     if (ref.kind === "tag") return this.ask({ kind: "delete-tag", ref, remote: false }, null, cx);
     this.perform("Delete", async () => {
@@ -318,14 +369,15 @@ export class BranchMenu {
   // Opens a dialog over the Git tab. `value` fills its text field (null: none).
   ask(dialog, value, cx) {
     this.open = false; this.sub = null;
-    this.dialog = { ...dialog, error: null };
+    this.dialog = { location:{...this.location()},...dialog, error: null };
     if (value !== null) { this.field.set_value(value); this.field.set_selected_range({ start: 0, end: value.length }); this.field.focus(); }
     else this.focus.focus();
     cx.notify();
   }
 
-  dismiss(cx) {
+  dismiss(cx,keepQueue=false) {
     this.dialog = null;
+    if(!keepQueue)this.pushQueue=[];
     cx.notify();
   }
 
@@ -336,7 +388,7 @@ export class BranchMenu {
     this.viewSize = size;
     const trigger = div().id("octo-git-dialog-anchor").w_full().h(0);
     return Popup.new("octo-git-dialog-popup", trigger).anchor("top_left")
-      .when(Boolean(this.dialog && size), (e) => e.content(div().id("octo-git-dialog-backdrop").w(size.width).h(size.height).flex().items_center().justify_center()
+      .when(Boolean(this.dialog && size&&this.validTarget(this.dialog.location)), (e) => e.content(div().id("octo-git-dialog-backdrop").w(size.width).h(size.height).flex().items_center().justify_center()
         .child(this.dialogPanel(t).bg(t.popover).border_1().border_color(t.border).rounded(RADIUS.panel).shadow_lg()
           .on_mouse_down_out((_e, cx) => this.dismiss(cx)))));
   }
@@ -344,8 +396,8 @@ export class BranchMenu {
   // The dialog's main button (and Enter in its field).
   confirm(cx) {
     const d = this.dialog;
-    if (!d) return;
-    const value = this.field.value().trim(), go = (label, work, after) => { this.dismiss(cx); this.perform(label, work, cx, after); };
+    if (!d||!this.validTarget(d.location)) return;
+    const value = this.field.value().trim(), go = (label, work, after) => { this.dismiss(cx,true); this.perform(label, work, cx, after,d.location); };
     // Typed text goes to git as an argument: a leading "-" would be read as an option ("-f" is --force).
     if (value.startsWith("-")) return;
     switch (d.kind) {
@@ -379,12 +431,16 @@ export class BranchMenu {
       }
       case "push": {
         const { ref, target } = d;
-        if (d.commits === null || (d.tracked && !d.total && !d.force && !d.tags)) return;
+        if (d.error||!d.remotes.includes(target.remote)||d.commits === null || (d.tracked && !d.total && !d.force && !d.tags)) return;
         const tags = d.tags ? [d.tagMode === "all" ? "--tags" : "--follow-tags"] : [];
         return go(d.force ? "Force push" : "Push", async () => {
-          await this.git(["push", ...(d.force ? ["--force-with-lease"] : []), ...tags, "-u", target.remote, `refs/heads/${ref.name}:refs/heads/${target.branch}`]);
+          const head=await this.read(['rev-parse','--verify',`refs/heads/${ref.name}`]);
+          if(head.code||head.stdout.trim()!==d.head)throw Error('Branch changed; reopen Push to review its commits.');
+          const remotes=await this.read(['remote']);
+          if(remotes.code||!remotes.stdout.split('\n').includes(target.remote))throw Error('Remote changed; reopen Push.');
+          await this.git(["push", ...(d.force ? ["--force-with-lease"] : []), ...tags, "-u", '--',target.remote, `refs/heads/${ref.name}:refs/heads/${target.branch}`]);
           return `Pushed ${d.total ? plural(d.total, "commit") : ref.name} to ${target.remote}/${target.branch}`;
-        });
+        },cx=>this.nextPush(cx));
       }
       case "delete-unmerged":
         return go("Delete", async () => { await this.git(["branch", "-D", d.ref.name]); return `Deleted ${d.ref.name}`; });
@@ -396,7 +452,7 @@ export class BranchMenu {
           return `Deleted tag ${d.ref.name}${d.remote && remote ? ` here and on ${remote}` : ""}`;
         });
       }
-      case "confirm": { const action = d.run; this.dismiss(cx); return action(cx); }
+      case "confirm": { const action = d.run;this.menuLocation=d.location; this.dismiss(cx); return action(cx); }
     }
   }
 
@@ -472,7 +528,7 @@ export class BranchMenu {
         ];
         break;
       case "push":
-        title = `Push Commits to ${this.host.root.split("/").pop()}`;
+        title = `Push Commits to ${d.location.root.split("/").pop()}`;
         body = this.pushBody(d, t, { box, cancel, note });
         break;
       case "delete-unmerged":
@@ -507,11 +563,18 @@ export class BranchMenu {
   // Force Push under its ▾.
   pushBody(d, t, { box, cancel, note }) {
     const accent = (text) => div().text_color(t.accent).child(text);
+    const remote=div().relative()
+      .child(h_flex().id('push-remote').h(26).px(4).gap(4).items_center().rounded(RADIUS.control)
+        .when(d.remotes.length>1,e=>e.cursor_pointer().hover(s=>s.bg(t.hover)).on_click((_e,cx)=>{d.menu=d.menu==='remotes'?null:'remotes';cx.notify();}))
+        .child(accent(d.target.remote)).when(d.remotes.length>1,e=>e.child(svg(icon('chevron-down')).size(12).text_color(t.muted))))
+      .when(d.menu==='remotes',e=>e.child(v_flex().id('push-remotes').absolute().top(26).left(0).w(180).max_h(180).overflow_y_scrollbar().p(4).rounded(RADIUS.control).bg(t.popover).border_1().border_color(t.border)
+        .children(d.remotes.map((name,index)=>div().id(`push-remote-${index}`).h(28).px(6).flex().items_center().rounded(RADIUS.control).cursor_pointer().hover(s=>s.bg(t.hover))
+          .on_click((_e,cx)=>this.selectPushRemote(name,cx)).child(name)))));
     const head = h_flex().h(26).flex_none().gap(6).items_center()
       .child(div().child(d.ref.name)).child(div().text_color(t.muted).child("→"))
-      .child(accent(d.target.remote)).child(div().text_color(t.muted).child(":")).child(accent(d.target.branch))
+      .child(remote).child(div().text_color(t.muted).child(":")).child(accent(d.target.branch))
       .when(d.isNew, (e) => e.child(div().px(6).rounded(RADIUS.control).bg(t.ansi2 + "26").text_color(t.ansi2).text_size(11).child("New")));
-    const commits = d.commits === null ? [note("Looking for commits…")]
+    const commits = d.error ? [] : d.commits === null ? [note("Looking for commits…")]
       : !d.commits.length ? [note(d.tracked ? "Nothing to push." : `No new commits: pushing creates ${d.target.branch} on ${d.target.remote}.`)]
       : d.commits.map((c) => h_flex().id(`octo-git-push-${c.hash}`).h(26).flex_none().pl(20).pr(8).items_center().rounded(RADIUS.control).cursor_pointer()
         .bg(c.hash === d.selected ? t.selected : t.popover).hover((s) => s.bg(c.hash === d.selected ? t.selected : t.hover))
@@ -566,7 +629,7 @@ export class BranchMenu {
         ["all", "All", () => { d.tagMode = "all"; }],
         ["current", "Current Branch", () => { d.tagMode = "current"; }],
       ]).left(0)));
-    const ready = d.commits !== null, canPush = ready && (!d.tracked || d.total > 0 || d.tags);
+    const ready = d.commits !== null&&!d.error, canPush = ready && (!d.tracked || d.total > 0 || d.tags);
     const push = div().relative()
       .child(h_flex().h(30).flex_none().items_center().rounded(RADIUS.control).bg(canPush ? t.solid : t.raised).text_color(canPush ? t.solid_foreground : t.dim).text_size(13)
         .child(div().id("octo-git-dialog-ok").h_full().px(14).flex().items_center().when(canPush, (e) => e.cursor_pointer().on_click((_e, cx) => { d.force = false; this.confirm(cx); })).child("Push"))
@@ -577,11 +640,13 @@ export class BranchMenu {
         ["force", "Force Push", (cx) => { d.force = true; this.confirm(cx); }],
       ]).right(0)));
     return [
+      ...(d.error?[note(d.error)]:[]),
       h_flex().flex_1().min_h(0).gap(12).child(left).child(right),
       h_flex().gap(10).items_center().pt(4)
         .child(box("octo-git-push-tags", d.tags, "Push tags:", () => { d.tags = !d.tags; if (!d.tags && d.menu === "tags") d.menu = null; }))
         .child(tagSelect)
         .child(div().flex_1())
+        .when(Boolean(this.pushQueue?.length),e=>e.child(div().h(30).px(8).flex().items_center().cursor_pointer().on_click((_e,cx)=>{this.dismiss(cx,true);this.nextPush(cx);}).child('Skip')))
         .child(cancel)
         .child(push),
     ];
@@ -621,7 +686,7 @@ export class BranchMenu {
   // Where a row sits in the list when the keyboard opens its submenu (the list's
   // scroll isn't known, so this assumes it's at the top).
   rowY(row) {
-    let y = 44 + (this.fetchNote ? 20 : 0);
+    let y = 68 + (this.fetchNote ? 20 : 0);
     for (const r of this.rows) { if (r === row) break; y += r.kind === "sep" ? SEP : ROW; }
     return y;
   }
@@ -635,6 +700,7 @@ export class BranchMenu {
   }
 
   trigger(t) {
+    const checkedOut = Boolean(this.host.branch && this.host.branch !== 'detached');
     const label = this.host.busy ? "Working…" : this.host.branch || this.host.head || "HEAD";
     const button = h_flex().id("octo-git-branch").h(26).px(8).gap(6).items_center().rounded(RADIUS.control).cursor_pointer()
       .bg(this.open ? t.selected : t.background).hover((s) => s.bg(this.open ? t.selected : t.hover)).text_color(t.foreground)
@@ -645,11 +711,11 @@ export class BranchMenu {
         if (Date.now() - this.closedAt < 50) return;
         this.toggle(cx);
       })
-      .child(svg(icon(this.host.branch ? "branch" : "tag")).size(14).text_color(t.muted))
-      .child(div().child(label))
+      .child(svg(icon(checkedOut ? "branch" : "tag")).size(14).text_color(checkedOut ? t.ansi2 : t.muted))
+      .child(div().max_w(150).truncate().when(checkedOut,e=>e.font_semibold()).child(label))
       .child(svg(icon("chevron-down")).size(12).text_color(t.muted));
     return Popup.new("octo-git-branch-popup", button).anchor("top_left")
-      .when(this.open, (e) => e.content(this.content(t)));
+       .when(this.open&&this.validTarget(this.menuLocation), (e) => e.content(this.content(t)));
   }
 
   content(t) {
@@ -678,8 +744,8 @@ export class BranchMenu {
           return base
             .on_mouse_down("left", (e) => { this.rowTop = e.bounds?.y ?? null; })
             .on_click((_e, cx) => { this.highlight = r.key; this.sub = { ref, key: r.key, y: this.rowTop !== null && this.menuTop !== null ? this.rowTop - this.menuTop : this.rowY(r) }; this.subIndex = null; cx.notify(); })
-            .child(svg(icon(ref.current ? "tag" : ref.kind === "tag" ? "tag" : "branch")).size(14).flex_none().text_color(ref.current ? t.ansi3 : t.muted))
-            .child(div().flex_none().max_w(260).truncate().child(r.label))
+            .child(svg(icon(ref.kind === "tag" ? "tag" : "branch")).size(14).flex_none().text_color(ref.current ? t.ansi2 : t.muted))
+            .child(div().flex_none().max_w(260).truncate().when(ref.current,e=>e.font_semibold()).child(r.label))
             .when(ref.behind > 0, (e) => e.child(div().flex_none().text_size(12).text_color(t.accent).child(`↓${ref.behind}`)))
             .when(ref.ahead > 0, (e) => e.child(div().flex_none().text_size(12).text_color(t.ansi2).child(`↑${ref.ahead}`)))
             .child(div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(ref.gone ? t.ansi1 : t.dim).child(ref.upstream ? (ref.gone ? `${ref.upstream} (gone)` : ref.upstream) : ""))
@@ -698,7 +764,10 @@ export class BranchMenu {
           .tooltip(this.fetching ? "Fetching…" : "Fetch").cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => this.fetch(cx, false))
           .child(svg(icon("fetch")).size(16).text_color(this.fetching ? t.working : t.muted))))
-      .when(Boolean(this.fetchNote), (e) => e.child(div().h(20).px(8).text_size(11).text_color(t.dim).truncate().child(this.fetchNote)))
+      .when(Boolean(this.fetchNote), (e) => e.child(div().h(20).px(8).text_size(11).text_color(t.dim).truncate().tooltip(this.fetchNote).child(this.fetchNote)))
+      .child(div().id('reload-git-environment').h(24).px(8).text_size(11).text_color(t.muted).cursor_pointer().on_click((_e,cx)=>{
+        reloadGitEnvironment(this.location().on);this.fetchNote='Git environment will reload on the next remote operation.';cx.notify();
+      }).child('Reload Git environment'))
       .child(v_flex().id("octo-git-branch-list").max_h(LIST_H).overflow_y_scrollbar().children(this.rows.map(row))
         .when(!this.rows.length, (e) => e.child(div().px(8).py(6).text_color(t.dim).child("Nothing matches"))));
 

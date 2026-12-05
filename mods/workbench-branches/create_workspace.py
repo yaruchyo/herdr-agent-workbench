@@ -178,7 +178,9 @@ def branch_operation(request):
             if not remote:raise ValueError(repo['name']+': remote not found')
         if action in ('push','push-plan'):
             override=request.get('targets',{}).get(repo['id'])
-            if override:remote=override['remote'];destination='refs/heads/'+override['branch']
+            if override:
+                remote=override['remote'];destination='refs/heads/'+override['branch']
+                if remote not in remotes:raise ValueError(repo['name']+': remote not configured')
             if remote and remote!='.' and remote not in remotes:raise ValueError(repo['name']+': remote not configured')
             if destination:git(root,'check-ref-format',destination)
             if destination and not destination.startswith('refs/heads/'):raise ValueError('Push destination must be a branch')
@@ -210,7 +212,7 @@ def branch_operation(request):
                 git(root,'branch','-m',name,request['newName'].strip())
             elif action=='push':
                 if not p['destination'].startswith('refs/heads/'):raise ValueError('Push destination must be a branch')
-                git(root,'-c','push.followTags=false','push','--no-follow-tags','--set-upstream',p['remote'],ref+':'+p['destination'])
+                git(root,'-c','push.followTags=false','push','--no-follow-tags','--set-upstream','--',p['remote'],ref+':'+p['destination'])
             else:
                 if p['remote']!='.':git(root,'fetch','--prune',p['remote'])
                 if kind=='local':

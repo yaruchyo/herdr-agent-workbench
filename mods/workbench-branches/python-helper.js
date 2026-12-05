@@ -8,8 +8,8 @@ export function pythonResult(stdout, fallback) {
   return result;
 }
 
-export async function runPythonHelper(args, options) {
-  const result = await exec('python3', args, options);
+export async function runPythonHelper(args, options, execute=exec) {
+  const result = await execute('python3', args, options);
   if (result.code) throw Error(result.stderr || result.stdout);
   return pythonResult(result.stdout);
 }

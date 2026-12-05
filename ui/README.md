@@ -225,6 +225,15 @@ give a 6 px window-edge-to-icon margin and 6 px icon-to-content margin on both s
 
 ## Distributing updates
 
+`git-exec.js` wraps network Git execution with cached, machine-specific SSH-agent
+discovery through `workbench-branches/git_environment.py`. Only the agent socket
+is kept in module memory. Shared `git-environment-revisions` contains invalidation
+counters so Reload reaches all generated consumers. Direct Git and workspace
+Update/Push helpers use the same adapter; local scans and graph work keep `exec`.
+`python-helper.js` accepts an optional executor for those workspace operations.
+Commit and Push queues the existing captured-checkout push dialogs after the local
+commits, with target-specific previews and a configured-remote selector.
+
 Three small shared mechanisms use the same generated-copy distribution:
 `git-operation.js` owns busy-token publication/release (callers retain admission
 checks), `python-helper.js` handles execution/result decoding (callers retain

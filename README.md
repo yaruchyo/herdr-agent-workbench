@@ -80,6 +80,31 @@ The Project editor saves local edits automatically. Markdown files support sourc
 preview, and split view. Remote files are read-only. In Commit, clicking a file
 opens its diff; checkboxes stage changes. Commit uses the staged index.
 
+### Git authentication and push destinations
+
+The Commit header's branch menu offers Push, Update, Rename and branch deletion.
+Rename is local; deleting a remote branch explicitly names its remote and asks for
+confirmation. The Push dialog lets you select a configured remote when several
+exist. Commit and Push opens that same dialog after committing (one per committed
+repository); cancelling a push keeps the local commit.
+
+Network Git actions use native Git/SSH and your existing SSH configuration and
+credential helpers. A working inherited SSH agent is reused. Otherwise, the
+workbench reads `SSH_AUTH_SOCK` from your login/interactive shell in the background,
+with a timeout, and caches it in memory per panel and execution machine. Supported
+shells are sh, bash, zsh, dash, ksh and fish. Shell startup scripts run as your user
+and should reuse an agent rather than starting a new one on each shell launch.
+`HERDR_ENVIRONMENT_READER=1` identifies these background shell reads.
+
+Use **Reload Git environment** in the Commit branch menu or Git error bar after
+changing your agent, then retry the operation. An authentication failure also
+invalidates that panel's cache for the next attempt. Git writes are never retried
+automatically. Keys/passphrases remain with SSH or your password manager; the
+workbench does not store them or provide its own passphrase prompt. If unlocking
+requires a terminal, unlock your key through your normal agent setup first.
+Remote projects resolve their environment on the remote machine. The installation
+is tested on macOS; this does not add Windows installation support.
+
 | Shortcut | Action |
 | --- | --- |
 | F2 / Shift-F2 in a terminal | Pass through to the program; OpenCode cycles recent models forward / backward |

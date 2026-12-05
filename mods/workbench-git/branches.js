@@ -197,12 +197,13 @@ export function worktreeFolder(root, branch) {
 
 // Where Push sends a local branch: the same name, on its upstream's remote, or
 // on origin (else the first remote) when it has none yet. Null with no remotes.
-export function pushTarget(ref, remotes) {
+export function pushTarget(ref, remotes, selected=null) {
   if (!remotes.length) return null;
+  if(selected!==null)return remotes.includes(selected)?{remote:selected,branch:ref.name}:null;
   const remote = ref.upstream
-    ? remotes.find((r) => ref.upstream.startsWith(`${r}/`)) ?? ref.upstream.split("/")[0]
+    ? [...remotes].sort((a,b)=>b.length-a.length).find((r) => ref.upstream.startsWith(`${r}/`))
     : remotes.includes("origin") ? "origin" : remotes[0];
-  return { remote, branch: ref.name };
+  return { remote:remote||remotes[0], branch: ref.name };
 }
 
 // `git show --no-patch --format=COMMIT_FORMAT`: what the push dialog shows for a commit.

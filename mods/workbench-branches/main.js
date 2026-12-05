@@ -14,6 +14,7 @@ import {mapConcurrent} from './tasks.js';
 import {TransferResolution} from './transfer-resolution.js';
 import {sideBySide,unified} from './history-diff.js';
 import {createContextMenu} from './context-menu.js';
+import {gitExec,reloadGitEnvironment} from './git-exec.js';
 const get=k=>shared('agent-workbench.'+k);
 const put=(k,v)=>setShared('agent-workbench.'+k,v);
 const icon=name=>svg(`mods/workbench-nav/icons/${name}.svg`).size(16).text_color(theme().muted);
@@ -36,6 +37,8 @@ export default class GitToolWindow extends View {
     cx.timer.every(1000,cx=>this.refreshIfDue(cx));
     cx.spawn(async cx=>{for(;;){const cmd=(await nextCommand()).split('.').pop();
       if(cmd==='refresh'){refreshRepositories();this.refresh(cx);}
+      else if(cmd==='fetch')this.fetch(cx);
+      else if(cmd==='reload-git-environment'){reloadGitEnvironment(workspaceProject()?.on);cx.notify();}
       else if(cmd==='filter')this.repositoryFilter.toggle(cx);
       else if(cmd==='new-workspace'||cmd==='new-branch')this.askCreate(cx);
       else if(cmd==='checkout')this.offerBranchMenu(this.selectedBranch,cx);
@@ -252,13 +255,14 @@ export default class GitToolWindow extends View {
     const value=this.name.value().trim();if(!value)return;
     if(d.kind==='rename')this.branchOperation('rename',d.from,cx,{newName:value});
     else if(d.kind==='push'){
-      const remote=this.remote.value().trim();if(!remote)return;
-      this.branchOperation('push',d.from,cx,{targets:Object.fromEntries(d.missing.map(t=>[t.repository,{remote,branch:value}]))});
+      if(d.destinations.some(t=>!t.remotes.includes(t.selected)))return;
+      this.branchOperation('push',d.from,cx,{targets:Object.fromEntries(d.destinations.map(t=>[t.repository,{remote:t.selected,branch:value}]))});
     }
   }
   branchOperation(action,branch,cx,options={}){
     const project=workspaceProject(),context=this.key();
-    if(!project||context!==this.context||!this.groups.includes(branch)||!branchMenuActions(branch).some(a=>a.id===action&&a.enabled)||!this.begin())return;
+    const fromDialog=this.dialog?.from===branch&&this.dialog.context===context;
+    if(!project||context!==this.context||!this.groups.includes(branch)&&!fromDialog||!branchMenuActions(branch).some(a=>a.id===action&&a.enabled)||!this.begin())return;
     if(action==='delete'){this.generation++;this.again=true;}
     const enabled=visibleRepositories(project,get('repositories'),get('git-filters'));
     const repositories=branch.members.filter(m=>enabled.some(r=>r.id===m.repository.id)).map(m=>({...m.repository,expected:m.ref.hash}));
@@ -268,22 +272,21 @@ export default class GitToolWindow extends View {
       if(action==='push'&&!options.targets){
         const plan=await workspaceOperation({...request,action:'push-plan'},project.on);
         if(context!==this.key())return;
-        const missing=plan.destinations.filter(t=>!t.remote||!t.branch);
-        if(missing.length){
-          const common=missing[0].remotes.filter(r=>missing.every(t=>t.remotes.includes(r)));
-          this.dialog={kind:'push',project:project.id,context,from:branch,missing};
-          this.name.set_value(branch.name);this.remote.set_value(common.includes('origin')?'origin':common[0]||'');this.remote.focus();return;
+        if(plan.destinations.some(t=>!t.remote||!t.branch||t.remotes.length>1)){
+          this.dialog={kind:'push',project:project.id,context,from:branch,destinations:plan.destinations.map(t=>({...t,selected:t.remotes.includes(t.remote)?t.remote:t.remotes.includes('origin')?'origin':t.remotes[0]}))};
+          this.name.set_value(branch.name);this.name.focus();return;
         }
       }
       if(context!==this.key())return;
       const result=await workspaceOperation(request,project.on);
       if(action==='rename')renameWorkspaceBranches(project,branch.name,options.newName.trim(),result.results);
       if(action==='delete')deleteWorkspaceBranches(project,branch.name,result.results);
+      if(context!==this.key())return;
       const failed=result.results.filter(r=>!r.ok),completed=result.results.filter(r=>r.ok).map(r=>r.name);
       this.actionError=failed.length?`${completed.length?'Completed: '+completed.join(', ')+'. ':''}${failed.map(r=>r.name+': '+r.error).join('\n')}`:null;
       if(action==='delete'&&failed.length){const untouched=repositories.filter(r=>!result.results.some(done=>done.repository===r.id));if(untouched.length)this.actionError+='\nNot attempted: '+untouched.map(r=>r.name).join(', ');}
       this.dialog=null;this.name.blur();this.remote.blur();
-    }catch(error){this.actionError=String(error.message||error);if(this.dialog)this.createError=this.actionError;}
+    }catch(error){if(context===this.key()){this.actionError=String(error.message||error);if(this.dialog)this.createError=this.actionError;}}
       finally{this.end();put('refresh',Date.now());refreshRepositories();this.refresh(cx);cx.notify();}
     });cx.notify();
   }
@@ -292,9 +295,10 @@ export default class GitToolWindow extends View {
     const repos=from?from.members.filter(m=>enabled.some(r=>r.id===m.repository.id)).map(m=>({...m.repository,expected:m.ref.hash})):enabled;
     cx.spawn(async cx=>{try{await this.runWorkspace({action:'create',root:p.root,name,repositories:repos,sources:activeWorkspace()?.members||[],from:from?Object.fromEntries(from.members.map(m=>[m.repository.id,m.ref.full])):{}},p,cx);this.dialog=null;this.name.blur();}
       catch(error){this.createError=String(error.message||error);}finally{if(this.busy)this.end();cx.notify();}});}
-  fetch(cx){const p=workspaceProject(),repos=visibleRepositories(p,get('repositories'),get('git-filters'));if(!this.begin())return;
-    cx.spawn(async cx=>{try{const errors=[];for(const r of repos){const result=await exec('env',['GIT_TERMINAL_PROMPT=0','git','fetch','--all','--prune'],{cwd:r.root,on:p.on,timeout:120000});if(result.code)errors.push(r.name+': '+result.stderr);}this.error=errors.join('\n')||null;}
-      catch(error){this.error=String(error);}finally{this.end();refreshRepositories();this.refresh(cx);cx.notify();}});}
+  fetch(cx){const p=workspaceProject(),context=this.key(),repos=visibleRepositories(p,get('repositories'),get('git-filters'));if(!p||!this.begin())return;
+    this.actionError=null;
+    cx.spawn(async cx=>{try{const errors=[];for(const r of repos){const result=await gitExec('env',['GIT_TERMINAL_PROMPT=0','git','fetch','--all','--prune'],{cwd:r.root,on:p.on,timeout:120000});if(result.code)errors.push('Fetch failed for '+r.name+': '+result.stderr);}if(context===this.key())this.actionError=errors.join('\n')||null;}
+      catch(error){if(context===this.key())this.actionError='Fetch failed: '+String(error.message||error);}finally{this.end();refreshRepositories();this.refresh(cx);cx.notify();}});}
   tool(id,name,tip,action,enabled=true){const t=theme();return div().id(id).size(26).flex_none().rounded(RADIUS.control).flex().items_center().justify_center().tooltip(tip)
     .when(enabled,e=>e.cursor_pointer().hover(s=>s.bg(t.hover)).on_click((_e,cx)=>action(cx))).child(icon(name));}
   button(id,label,action,selected=false,enabled=true){const t=theme();return div().id(id).h(26).px(7).flex_none().flex().items_center().rounded(RADIUS.control).bg(selected?t.selected:t.chrome)
@@ -333,7 +337,7 @@ export default class GitToolWindow extends View {
             .bg(t.background).cursor_pointer().hover(s=>s.bg(t.hover))
             .on_click((_e,cx)=>{if(context!==this.context||context!==this.key())return;this.treeCursor=rowIndex;this.handle.focus();if(branch)this.browse(branch,cx);else{this.toggled.has(row.key)?this.toggled.delete(row.key):this.toggled.add(row.key);cx.notify();}})
             .on_mouse_down('right',(event,cx)=>{if(branch){this.treeCursor=rowIndex;this.handle.focus();this.offerBranchMenu(branch,cx,event);}})
-            .child(icon(branch?(row.starred?'star':'branch'):row.open?'chevronDown':'chevronRight'))
+            .child(icon(branch?(row.starred?'star':'branch'):row.open?'chevronDown':'chevronRight').when(isActive,e=>e.text_color(t.ansi2)))
             .child(div().flex_1().min_w(0).truncate().when(isActive,e=>e.font_semibold()).child(row.label))
             .when(Boolean(branch),e=>e.child(div().max_w(160).truncate().text_size(10).text_color(t.dim).child('['+branch.members.map(m=>m.repository.name.split('/').pop()).join(', ')+']')))
             .when(dirty>0,e=>e.child(div().text_size(10).text_color(t.ansi3).child(String(dirty))))
@@ -413,7 +417,10 @@ export default class GitToolWindow extends View {
         .on_key_down((event,cx)=>{if(event.key==='escape'&&!this.busy){this.dialog=null;this.name.blur();this.remote.blur();cx.stop_propagation();cx.notify();}})
         .child(div().font_semibold().child(this.dialog.kind==='delete'?'Delete Branch?':this.dialog.kind==='rename'?'Rename branch':this.dialog.kind==='push'?'Push destination':'New branch from selected branch'))
         .child(div().text_size(11).child((this.dialog.kind==='create'?'From: ':'Branch: ')+(this.dialog.from?.name||'each repository’s main-checkout HEAD')))
-        .when(this.dialog.kind==='push',e=>e.child(div().text_size(11).child('Set upstream for: '+this.dialog.missing.map(t=>t.name).join(', '))).child(field(this.remote)))
+        .when(this.dialog.kind==='push',e=>e.children(this.dialog.destinations.map((target,index)=>v_flex().gap(4)
+          .child(div().text_size(11).child(target.name+' → '+(target.selected||'No configured remote')))
+          .child(h_flex().gap(4).children(target.remotes.map((remote,i)=>this.button(`push-target-${index}-${i}`,remote,cx=>{target.selected=remote;cx.notify();},target.selected===remote))))))
+          .child(div().text_size(11).child('Destination branch:')))
         .when(this.dialog.kind==='delete',e=>e.child(div().text_size(11).child('Delete this local branch in the included repositories below. Git will refuse unmerged or checked-out branches.'))
           .child(v_flex().id('delete-branch-repositories').h(Math.min(180,Math.max(28,this.dialog.from.members.length*48))).flex_none().overflow_y_scrollbar()
             .children(this.dialog.from.members.map(m=>v_flex().flex_none().gap(3).py(4).child(div().font_semibold().child(m.repository.name))
@@ -422,9 +429,12 @@ export default class GitToolWindow extends View {
           .child(div().text_size(11).text_color(t.dim).child('Working directories and remote branches are kept.')))
         .when(this.dialog.kind!=='delete',e=>e.child(field(this.name))).when(Boolean(this.createError),e=>e.child(div().text_color(t.ansi1).child(this.createError)))
         .child(h_flex().gap(6).child(this.button('create-branch',this.busy?'Working…':this.dialog.kind==='delete'?'Delete Branch':this.dialog.kind==='rename'?'Rename':this.dialog.kind==='push'?'Push':'Create',cx=>this.submitDialog(cx),false,
-          !this.busy&&(this.dialog.kind!=='delete'||!this.dialog.from.members.some(m=>m.worktrees?.length))))
+          !this.busy&&(this.dialog.kind!=='delete'||!this.dialog.from.members.some(m=>m.worktrees?.length))&&(this.dialog.kind!=='push'||this.dialog.destinations.every(t=>t.remotes.includes(t.selected)))))
           .child(this.button('cancel-branch','Cancel',cx=>{if(!this.busy){this.dialog=null;this.name.blur();this.remote.blur();cx.notify();}}))))))
-      .when(Boolean(this.actionError||this.error),e=>e.child(div().h(24).flex_none().truncate().tooltip(this.actionError||this.error).text_color(t.ansi1).text_size(11).child(this.actionError||this.error)))
+      .when(Boolean(this.actionError||this.error),e=>e.child(h_flex().h(24).flex_none().gap(6)
+        .child(div().flex_1().truncate().tooltip(this.actionError||this.error).text_color(t.ansi1).text_size(11).child(this.actionError||this.error))
+        .child(div().text_size(11).cursor_pointer().on_click((_e,cx)=>{reloadGitEnvironment(workspaceProject()?.on);this.actionError=null;cx.notify();}).child('Reload Git environment'))
+        .child(div().text_size(11).cursor_pointer().on_click((_e,cx)=>{this.actionError=null;cx.notify();}).child('Dismiss'))))
       .when(Boolean(this.pendingTransfer&&this.pendingTransfer.project===workspaceProject()?.id),e=>e.child(v_flex().gap(3)
         .child(div().text_color(t.ansi3).child('Portable edits need resolution. Original working copies are retained.'))
         .children(this.pendingTransfer.workspace.transfers.filter(t=>t.state!=='complete').map(tr=>div().id('resolution-'+tr.id).text_size(11).text_color(t.accent).cursor_pointer().tooltip(tr.resolution||tr.id)

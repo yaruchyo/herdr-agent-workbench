@@ -101,19 +101,20 @@ export class WorkspaceChanges {
     const h=this.host,message=h.message.trim();
     if(!message||h.busy||h.loading||!this.current()||shared('agent-workbench.git-busy'))return;
     const selected=[...this.snapshots.values()].filter(s=>s.files.some(f=>f.staged!=='none'));
-    const workspace=activeWorkspace();
+    const workspace=activeWorkspace(),context=this.context;
     if(!selected.length)return;
     h.busy=true;h.note=null;h.done=null;
     cx.spawn(async cx=>{
       try{
-        const results=await commitWorkspace(exec,selected,message,push);
-        h.done=results.filter(r=>r.ok).map(r=>`${r.name}: committed${r.pushError?' (push failed)':''}`).join(' · ');
-        const failed=results.filter(r=>!r.ok||r.pushError);
-        h.note=failed.map(r=>`${r.name}: ${r.pushError||r.message}`).join('\n')||null;
+        const results=await commitWorkspace(exec,selected,message);
+        h.done=results.filter(r=>r.ok).map(r=>`${r.name}: committed`).join(' · ');
+        const failed=results.filter(r=>!r.ok);
+        h.note=failed.map(r=>`${r.name}: ${r.message}`).join('\n')||null;
         setShared('agent-workbench.workspace-commit',{workspace:workspace?.id,results});
         if(!failed.length){h.message='';h.textarea.set_value('');}
+        if(push&&!failed.length&&context===activeWorkspaceKey())this.pendingPush=selected.map(s=>s.member);
       }catch(error){h.note=String(error.message||error);}
-      finally{h.busy=false;this.refresh(cx);cx.notify();}
+      finally{h.busy=false;this.refresh(cx);if(this.pendingPush){const members=this.pendingPush;this.pendingPush=null;h.branches.pushCheckouts(members,cx);}cx.notify();}
     });cx.notify();
   }
 }

@@ -47,6 +47,7 @@ export default class CommitFixture extends View {
     }
     this.height=mode==='compact'?80:640;
     git.editMenu=null;git.rollbackDialog=null;git.groupingOpen=false;git.submitting=false;git.draft=null;
+    git.branches.dialog=null;git.branches.open=false;
     git.commentText='';git.saveComments([]);git.reviewCompact=mode==='compact';
     git.layout=mode==='unified'?'unified':'split';
     if(mode==='comments'){
@@ -57,6 +58,17 @@ export default class CommitFixture extends View {
     if(mode==='rollback')git.rollbackDialog={paths:['sample'],root:git.root,on:null,files:[{path:'sample',token:'fixture'}]};
     if(mode==='grouping')git.groupingOpen=true;
     if(mode==='menu')git.changeMenu(null,cx);
+    if(mode==='branch-menu'){
+      git.branches.menuLocation={root:'/fixture',on:null,workspace:activeWorkspaceKey()};git.branches.open=true;
+      git.branches.refs={local:[{kind:'local',name:'main',current:true,upstream:'origin/main'}],remote:[{kind:'remote',name:'origin/main',remote:'origin',short:'main'}],tags:[]};
+      git.branches.remotes=['origin','mirror'];git.branches.fetchNote='Fetch failed: Permission denied (publickey).';
+    }
+    if(mode==='push'||mode==='push-remotes'||mode==='push-error'){
+      git.size={width:1000,height:640};
+      git.branches.dialog={kind:'push',location:{root:'/fixture',on:null,workspace:activeWorkspaceKey()},ref:{name:'main'},
+        remotes:['origin','mirror'],target:{remote:'origin',branch:'main'},commits:[],total:0,tracked:false,isNew:true,
+        info:{},collapsed:new Set(),menu:mode==='push-remotes'?'remotes':null,error:mode==='push-error'?'Cannot read branch':null};
+    }
     if(mode==='resized'){
       git.messageAreaHeight=600;git.startMessageResize({position:{y:400}},cx);git.finishMessageResize({position:{y:272}},cx);
     }else setShared('agent-workbench.commit-message-height',32);

@@ -14,7 +14,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 MODES = ('split', 'unified', 'comments', 'draft', 'rollback', 'grouping', 'menu', 'resized', 'compact',
-         'large-first', 'large-middle', 'large-last')
+          'large-first', 'large-middle', 'large-last', 'branch-menu', 'push', 'push-remotes', 'push-error')
 
 
 def prepare(target, source):

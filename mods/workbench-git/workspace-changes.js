@@ -88,7 +88,7 @@ export function groupedChanges(files,collapsed,query='',options,root='') {
 }
 function stageState(files){return files.every(f=>f.staged==='all')?'all':files.every(f=>f.staged==='none')?'none':'some';}
 
-export async function commitWorkspace(exec,snapshots,message,push=false) {
+export async function commitWorkspace(exec,snapshots,message) {
   const results=[];
   // Preflight every target before the first write. No fallback to another root.
   for(const snapshot of snapshots){
@@ -102,8 +102,6 @@ export async function commitWorkspace(exec,snapshots,message,push=false) {
       const result=await exec('git',['commit','-m',message],{cwd:target.cwd,on:target.on,timeout:120000});
       if(result.code)throw Error(result.stderr||result.stdout);
       results.push({name:target.name,cwd:target.cwd,ok:true,message:result.stdout.split('\n')[0]});
-      if(push){const sent=await exec('env',['GIT_TERMINAL_PROMPT=0','git','push'],{cwd:target.cwd,on:target.on,timeout:120000});
-        if(sent.code)results[results.length-1].pushError=sent.stderr||sent.stdout;}
     }catch(error){results.push({name:target.name,cwd:target.cwd,ok:false,message:String(error.message||error)});break;}
   }
   return results;

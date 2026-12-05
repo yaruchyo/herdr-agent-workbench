@@ -13,5 +13,9 @@ export default class BranchPages extends GitToolWindow {
       this.visibleRows[i]={key:ref.key,label:ref.name,ref,kind:'branch',depth:1};
     }
     this.query='origin';this.branchPage=PAGE;
+    if(MODE==='push')this.dialog={kind:'push',context:this.context,from:{name:'feature'},destinations:[
+      {repository:'repo',name:'fixture',remotes:['origin','mirror'],selected:'mirror'},
+      {repository:'repo2',name:'nested',remotes:['origin'],selected:'origin'}]};
+    if(MODE==='error')this.actionError='Fetch failed for fixture: Permission denied (publickey)';
   }
 }

@@ -67,3 +67,20 @@ test('switching projects during a running scan clears old branches and ignores t
   view.refresh({...cx,spawn(){throw Error('task admission failed');}});
   assert.equal(view.loading,false);assert.match(view.error,/task admission/);
 });
+
+test('Fetch failure survives local refresh state and never leaks to a different project',async()=>{
+  for(const move of [false,true]){
+    let project='A',release;const tasks=[],repo={id:'/repo/.git',root:'/repo',name:'repo',worktrees:[]};
+    const projects=[{id:'A',root:'/repo',on:null},{id:'B',root:'/other',on:null}];
+    globalThis.testHerdr={state:new Map([['agent-workbench.projects',projects],['agent-workbench.project','A'],
+      ['agent-workbench.repositories',{A:{repositories:[repo]}}]]),run(){},readTextFile:async()=>'resolver',
+      exec:async(command)=>command==='python3'?{code:0,stdout:'{"socket":null}'}:new Promise(r=>release=r)};
+    const cx={notify(){},spawn(fn){tasks.push(fn(cx));}};
+    const view=Object.assign(Object.create(GitToolWindow.prototype),{key:()=>project,begin:()=>true,end(){},refresh(){this.error=null;}});
+    view.fetch(cx);await settle();
+    if(move){project='B';testHerdr.state.set('agent-workbench.project','B');}
+    release({code:128,stdout:'',stderr:'Permission denied (publickey)'});await Promise.all(tasks);
+    if(move)assert.equal(view.actionError,null);else assert.match(view.actionError,/Fetch failed for repo.*Permission denied/);
+    assert.equal(view.error,null);
+  }
+});

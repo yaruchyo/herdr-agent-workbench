@@ -8,6 +8,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { scanMember, commitWorkspace } from '../mods/workbench-git/workspace-changes.js';
 const { gitData, workspaceOperation } = await import('../mods/workbench-branches/git-client.js');
+const {WorkspaceChanges}=await import('../mods/workbench-git/workspace-controller.js');
+const {activeWorkspaceKey}=await import('../mods/workbench-git/workspaces.js');
+const {BranchMenu}=await import('../mods/workbench-git/branch-menu.js');
 const execute=promisify(execFile);
 
 async function fixture(t) {
@@ -65,4 +68,68 @@ test('shared Python runner executes Git reads, local graph layout and bootstrapp
   assert.equal(await f.git(f.checkout,'branch','--show-current'),'renamed');
   assert.equal(calls[2].args[0],'-c');assert.match(calls[2].args[1],/types.ModuleType/);
   assert.equal(calls[2].options.timeout,600000);
+});
+
+test('workspace Push targets one configured remote and Update fetches through the environment adapter',async t=>{
+  const f=await fixture(t),calls=[];
+  for(const remote of ['origin','mirror']){
+    const bare=path.join(f.root,remote);await mkdir(bare);await f.git(bare,'init','--bare');
+    await f.git(f.repo,'remote','add',remote,bare);
+  }
+  globalThis.testHerdr={state:new Map(),exec:async(command,args,options)=>{
+    calls.push({command,args,options});
+    // Isolated environment fixture: the actual helper parsing is tested in Python.
+    if(command==='python3'&&args[2]?.includes('def shell_socket'))return {code:0,stdout:'{"socket":"/fixture/agent"}'};
+    return f.exec(command,args,{...options,cwd:options.cwd||f.repo});
+  },readTextFile:file=>readFile(new URL('../'+file.replace('/fixture-home/',''),import.meta.url),'utf8')};
+  const repository={id:f.member.repository,root:f.repo,name:'repo'};
+  const request={action:'push',name:'feature',repositories:[repository],targets:{[repository.id]:{remote:'mirror',branch:'feature'}}};
+  const pushed=await workspaceOperation(request);
+  assert.equal(pushed.results[0].ok,true,JSON.stringify(pushed));
+  assert.equal(await f.git(path.join(f.root,'mirror'),'rev-parse','refs/heads/feature'),await f.git(f.checkout,'rev-parse','HEAD'));
+  assert.equal(await f.git(path.join(f.root,'origin'),'for-each-ref','refs/heads'), '');
+  assert.ok(calls.some(c=>c.command==='env'&&c.args[0]==='SSH_AUTH_SOCK=/fixture/agent'));
+  const updated=await workspaceOperation({action:'update',name:'feature',repositories:[repository]});
+  assert.equal(updated.results[0].ok,true,JSON.stringify(updated));
+  await assert.rejects(workspaceOperation({...request,targets:{[repository.id]:{remote:'https://not-configured.invalid',branch:'feature'}}}),/not configured/);
+});
+
+test('Commit and Push commits once then opens the destination dialog; cancellation cannot push',async t=>{
+  const f=await fixture(t),opened=[],tasks=[];
+  await writeFile(path.join(f.checkout,'file'),'new staged\n');await f.git(f.checkout,'add','.');
+  globalThis.testHerdr={state:new Map([
+    ['agent-workbench.project','p'],['agent-workbench.projects',[{id:'p',root:f.repo,on:null}]],
+    ['agent-workbench.repositories',{p:{repositories:[{id:f.member.repository,root:f.repo,name:'repo',worktrees:[{path:f.repo,branch:'main'},{path:f.checkout,branch:'feature'}]}]}}],
+    ['agent-workbench.workspace-selections',{p:'checkout:'+JSON.stringify(['tree',f.checkout])}]
+  ]),exec:async(command,args,options)=>{assert.ok(!args.includes('push'),'push waits for its dialog');return f.exec(command,args,options);}};
+  const host={message:'one commit',busy:false,loading:false,textarea:{set_value(){}},branches:{pushCheckouts:members=>opened.push(members)}};
+  const controller=new WorkspaceChanges(host);controller.context=activeWorkspaceKey();controller.refresh=()=>{};
+  controller.snapshots.set(f.checkout,await scanMember(f.exec,f.member));
+  const cx={notify(){},spawn(fn){tasks.push(fn(cx));}};
+  controller.commit(cx,true);await Promise.all(tasks);
+  assert.equal(await f.git(f.checkout,'log','-1','--format=%s'),'one commit');
+  assert.equal(await f.git(f.checkout,'rev-list','--count','HEAD'),'2');
+  assert.deepEqual(opened,[[f.member]]);assert.equal(host.message,'');assert.equal(host.busy,false);
+});
+
+test('Commit branch menu performs real push, update and exact remote deletion in a disposable checkout',async t=>{
+  const f=await fixture(t),bare=path.join(f.root,'server');await mkdir(bare);await f.git(bare,'init','--bare');
+  await f.git(f.repo,'remote','add','origin',bare);
+  globalThis.testHerdr={state:new Map(),readTextFile:async()=> 'resolver',
+    exec:async(command,args,options)=>command==='python3'&&args[2]==='resolver'?{code:0,stdout:'{"socket":null}'}:f.exec(command,args,options)};
+  const location={root:f.checkout,on:null,workspace:'test'};
+  const menu=Object.assign(Object.create(BranchMenu.prototype),{host:{root:f.checkout},menuLocation:location,validTarget:t=>t.root===f.checkout});
+  await menu.git(['push','-u','--','origin','refs/heads/feature:refs/heads/feature']);
+  assert.equal(await f.git(bare,'rev-parse','refs/heads/feature'),await f.git(f.checkout,'rev-parse','HEAD'));
+  // A separate publisher advances the remote, then the real Update command fetches/fast-forwards.
+  const publisher=path.join(f.root,'publisher');await f.git(f.repo,'clone',bare,publisher);await f.git(publisher,'switch','feature');
+  await f.git(publisher,'config','user.name','Fixture');await f.git(publisher,'config','user.email','fixture@example.invalid');
+  await f.git(publisher,'config','commit.gpgsign','false');await writeFile(path.join(publisher,'incoming'),'remote change');
+  await f.git(publisher,'add','.');await f.git(publisher,'commit','-m','incoming');await f.git(publisher,'push');
+  menu.remotes=['origin'];const tasks=[],cx={notify(){},spawn(fn){tasks.push(fn(cx));}};
+  menu.perform=(_label,work)=>tasks.push(work(cx));menu.update('feature',cx,false);await Promise.all(tasks);
+  assert.equal(await f.git(f.checkout,'log','-1','--format=%s'),'incoming');
+  let confirmation;menu.ask=d=>confirmation=d;menu.remove({kind:'remote',name:'origin/feature',remote:'origin',short:'feature'},cx);
+  assert.match(confirmation.title,/on the server/);confirmation.run(cx);await Promise.all(tasks);
+  assert.equal(await f.git(bare,'for-each-ref','refs/heads/feature'),'');
 });
