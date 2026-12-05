@@ -74,6 +74,36 @@ export default class AgentsFixture extends WorkbenchAgents {
 }
 '''
 
+SERVICES_SOURCE = '''
+import WorkbenchAgents from './agents/main.js';
+import { setShared } from './agents/fixture-herdr.js';
+export default class ServicesFixture extends WorkbenchAgents {
+  init(input,cx) {
+    super.init({role:'services'},cx);
+    const base={managed:true,stack:'shop-1',root:'/work/shop',projectId:'p',groupKey:'p',project:'Shop',error:'',details:[]};
+    const api={...base,key:'shop-1/api',name:'api',label:'Platform API',state:'ready',ports:[8000],urls:['http://localhost:8000'],
+      terminal:'t1',cwd:'/work/shop/.worktrees/login/api',checkout:'.worktrees/login/api',branch:'feature/login',
+      details:[{label:'Login',value:'admin@example.test',secret:false},{label:'Password',value:'dev123',secret:true}]};
+    const web={...base,key:'shop-1/web',name:'web',label:'Frontend',state:'starting',ports:[],urls:[],terminal:'t2',
+      cwd:'/work/shop/.worktrees/login/web',checkout:'.worktrees/login/web',branch:'feature/login'};
+    const catalog={...base,key:'shop-1/catalog',name:'catalog',label:'Catalog API',state:'failed',ports:[],urls:[],terminal:null,
+      cwd:'/work/shop/.worktrees/login/catalog',checkout:'.worktrees/login/catalog',
+      error:'Catalog API exited with code 1\\\\nModuleNotFoundError: No module named fastapi'};
+    const other={key:'9',pids:['9','10'],program:'python3.13',label:'tools',branch:'main',cwd:'/work/shop/tools',
+      ports:[5001],urls:['http://localhost:5001'],projectId:'p',groupKey:'p',project:'Shop'};
+    this.fixtureServices=[api,web,catalog,other];
+    this.fixtureStack={key:'shop-1',project:'/work/shop',desired:'running',workspace:'login',requested:'login',
+      transition:{phase:'ready',target:'login'},services:[]};
+    this.fixtureSelected={name:'login',members:[]};
+    this.services.stacks=()=>[this.fixtureStack];
+    MODE
+  }
+  serviceRows() { return this.fixtureServices; }
+  selectedWorkspace() { return this.fixtureSelected; }
+  isOpen() { return true; }
+}
+'''
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -102,6 +132,20 @@ def main():
             (target / 'main.js').write_text(AGENTS_SOURCE.replace('MODE',body))
             subprocess.run(['herdr-app','check',str(target)],check=True)
             print('Agents native:',name)
+        for name, body in {
+            'services': '',
+            'services-expanded': "this.expanded.add('shop-1/api');this.expanded.add('shop-1/catalog');",
+            'services-revealed': "this.expanded.add('shop-1/api');this.revealed.add('shop-1/api/Password');",
+            'services-busy': "this.serviceBusy='shop-1/api';this.expanded.add('shop-1/api');",
+            'stack-preparing': "this.fixtureStack.transition={phase:'preparing',target:'checkout-flow'};this.fixtureSelected={name:'checkout-flow',members:[]};",
+            'stack-mismatch': "this.fixtureSelected={name:'checkout-flow',members:[]};",
+            'stack-failed': "this.fixtureStack={...this.fixtureStack,workspace:null,transition:{phase:'failed',target:'login',error:'Catalog API exited'}};",
+            'stack-stopped': "this.fixtureStack={...this.fixtureStack,workspace:null,desired:'stopped',transition:{phase:'stopped'}};this.fixtureServices=this.fixtureServices.map(s=>s.managed?{...s,state:'stopped',terminal:null,ports:[],urls:[]}:s);",
+            'services-error': "this.serviceError='No services registered for this project';",
+        }.items():
+            (target / 'main.js').write_text(SERVICES_SOURCE.replace('MODE',body))
+            subprocess.run(['herdr-app','check',str(target)],check=True)
+            print('Services native:',name)
         if args.live:
             home = Path(os.environ.get('HERDR_APP_HOME', Path.home() / '.config/herdr-app'))
             live = home / 'mods' / ('agents-motion-' + Path(temp).name)

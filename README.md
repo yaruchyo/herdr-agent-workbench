@@ -58,8 +58,22 @@ Herdr's app home.
   listening on TCP ports whose working folder is inside an open project, its
   worktrees or nested repositories, grouped by project. Click a row or port to
   open `http://localhost:<port>` in Google Chrome (default browser fallback).
-  Start servers normally from their project folder; no special launcher is needed.
+  Processes sharing one socket (a reload supervisor and its worker) show once.
   Ports 49152–65535 (system-assigned, used by agents and helpers) are hidden.
+- Agents read `herdr-run --help` to inspect a project and register its existing
+  servers. `herdr-run register --help` explains commands, health checks, login
+  metadata and optional dependency validation/preparation. Registrations live
+  locally outside the project; no application edits or Herdr recipe are required.
+  A JSON import is optional and uses the same registration schema.
+  Agents edit separate worktrees; one preview runs at a time. Selecting another
+  checkout validates/prepares it while the current stack stays available, then
+  launches changed services together and checks HTTP health and process ownership.
+  Preparation receipts also stay outside the repository. An explicit check can
+  adopt existing dependencies without reinstall; changed inputs run the recorded
+  package-manager command. Shared live environments are never modified by preflight.
+  A failed switch attempts recovery. Services shows actual checkout, credentials
+  (masked), logs, Restart and stack Start/Stop/Retry. Application startup costs
+  remain application costs; this runner does not patch them away.
 - Drag the divider to resize the editor and terminal regions.
 
 The Project editor saves local edits automatically. Markdown files support source,
@@ -154,7 +168,8 @@ Commit states using memory-only targets. Its optional `--live <screenshot-folder
 opens a temporary fixture overlay, captures those states, and removes the fixture.
 `python3 -B tests/native_branches.py` checks populated first/middle/last pages of
 a 35,000-branch tree using the native renderer.
-`python3 -B tests/history-native.py` checks seven history descriptions. The Node
+`python3 -B tests/history-native.py` checks seven history descriptions, the
+Agents states and nine Services states. The Node
 history-view test separately invokes deferred rows to catch handler registration
 errors that an initial native check cannot catch. Exercise real scrolling,
 selection, message jumping and divider resizing in the app after installing.
@@ -162,7 +177,29 @@ selection, message jumping and divider resizing in the app after installing.
 Services follow one direction: `workbench-agents/main.js` handles the rail,
 commands and rendering; `services.js` is the factory the view uses;
 `services-discovery.js` reads `lsof` through an injected `exec` and opens URLs;
-`services-model.js` holds the pure parsing and project-matching rules.
+`services-model.js` holds the pure parsing, project-matching and worktree rules.
+
+`herdr-run` (`herdr_run.py` → `herdr_services/`) owns preview stacks; the panel
+only reads `herdr-run status --json` and calls `up`/`down`/`restart`.
+`recipe.py` validates and atomically stores local registrations in
+`~/.local/state/herdr-run/registrations/`, discovers projects through their
+registered roots/Git common directories, and resolves a
+worktree set; `stack.py` prepares, switches, restores and records state (one
+private `0600` file per project in `~/.local/state/herdr-run/stacks/`, with a
+ short state lock for every update and a long operation lock). Stop invalidates
+ pending work, captured request generations reject stale selections, and
+ switch/restart/recovery share one launch/health implementation. Status batches
+ process inspection once for all services and checks HTTP health concurrently;
+`system.py` is the only code touching `hc`, ports, HTTP and subprocesses;
+`cli.py` is the command and its help. Services get only a toolchain `PATH`:
+the one saved when `herdr-run` last ran from a terminal (Herdr's own is minimal),
+without checkout-specific entries. `ui/workspaces.js:selectWorkspace` captures
+the selected checkout set in `agent-workbench.preview-requests` and runs
+`workbench-agents.follow-worktree`; the always-present rail passes each new
+request to `herdr-run up --if-running --generation ...`. Transition state
+includes preparation, shutdown and readiness timings. `prepared/` holds local
+receipts keyed by project/service/checkout and dependency inputs; no stamps are
+written into project folders. A warm switch does not install packages.
 
 Commit's message sizing, change-edit operations and review delivery live in
 `commit-message.js`, `change-edits.js` and `review-comments.js`. They retain the

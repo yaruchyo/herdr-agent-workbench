@@ -21,6 +21,24 @@ test('physical checkout identities survive branch renames and preserve mixed pri
   assert.equal(groups[1].members.length,2);
 });
 
+test('selecting a checkout saves it and asks running services to follow', async () => {
+  const {selectWorkspace} = await import('../ui/workspaces.js');
+  const state = new Map([['agent-workbench.project','p'], ['agent-workbench.projects',[project]],
+    ['agent-workbench.repositories',{p:{repositories:repos}}]]), calls = [];
+  globalThis.testHerdr = {state, run:(...args) => calls.push(args)};
+  const feature = checkoutWorkspaces(project, repos)[1];
+  // Repository filters hide rows only; the request still carries every checkout.
+  state.set('agent-workbench.git-filters', {p:{hidden:['b']}});
+  assert.equal(selectWorkspace(feature.id), true);
+  assert.equal(state.get('agent-workbench.workspace-selections').p, feature.id);
+  assert.deepEqual(calls, [['workbench-agents.follow-worktree', {}]]);
+  const request = state.get('agent-workbench.preview-requests').p;
+  assert.deepEqual([request.root, request.workspace],
+    ['/project', {name:feature.name, members:[['a', '/trees/feature/a'], ['b', '/trees/feature/b']]}]);
+  assert.equal(selectWorkspace('checkout:missing'), false);
+  assert.equal(calls.length, 1);
+});
+
 test('missing physical selections never fall back and filters keep exact targets', () => {
   const inventory={p:{repositories:repos}}, groups=checkoutWorkspaces(project,repos);
   const selected=workspaceSelection(project,inventory,{}, {p:groups[1].id}, {p:{hidden:['b']}});

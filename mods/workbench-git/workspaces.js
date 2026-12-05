@@ -13,6 +13,13 @@ export function selectWorkspace(id) {
   setShared('agent-workbench.workspace-selections',{...(get('workspace-selections')||{}),[project.id]:id});
   const selected=activeWorkspace();
   setShared('agent-workbench.workspace-launch-roots',{...(get('workspace-launch-roots')||{}),[project.id]:{cwd:selected?.root||project.root,on:project.on||null}});
+  // A running preview stack follows the selected checkout set. Capture the whole
+  // set now (repository filters only hide rows); the rail acts on it later.
+  const full=workspaceSelection(project,get('repositories'),get('feature-workspaces'),get('workspace-selections'),{});
+  const requests=get('preview-requests')||{};
+  setShared('agent-workbench.preview-requests',{...requests,[project.id]:{root:project.root,on:project.on||null,
+    at:Math.max(Date.now(),(requests[project.id]?.at||0)+1),workspace:{name:full?.name||'',members:(full?.unavailable?[]:full?.members||[]).map(m=>[m.name,m.cwd])}}});
+  run('workbench-agents.follow-worktree',{});
   return true;
 }
 

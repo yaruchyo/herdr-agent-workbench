@@ -76,6 +76,17 @@ for name in ('mods', 'themes'):
             continue
         copy(source, home / relative)
 
+# Explicit retirement of the old command/environment registry and exec shim.
+# Keep old copies outside the mod tree for local recovery.
+for name in ('service.py', 'launch.py'):
+    old = home / 'mods/workbench-agents/herdr_services' / name
+    if old.exists():
+        archive = home / 'backups/herdr-run-retired' / name
+        if archive.exists():
+            archive = archive.with_name(name + '.' + str(old.stat().st_mtime_ns))
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        old.rename(archive)
+
 helper = home / 'mods/workbench-files/file-actions-macos'
 copy(root / '.build/file-actions-macos', helper)
 helper.chmod(0o755)
@@ -108,6 +119,17 @@ PY
 for mod in "$ROOT"/mods/workbench-*; do
   herdr-app check "$HERDR_APP_HOME/mods/$(basename "$mod")"
 done
+
+# herdr-run starts dev servers as Herdr services; link it beside hc.
+RUNNER="$HERDR_APP_HOME/mods/workbench-agents/herdr_run.py"
+LINK="$HOME/.local/bin/herdr-run"
+chmod +x "$RUNNER"
+mkdir -p "$(dirname "$LINK")"
+if [[ -e "$LINK" && ! -L "$LINK" ]]; then
+  echo "Kept existing $LINK (not a link); herdr-run was not linked."
+else
+  ln -sfn "$RUNNER" "$LINK"
+fi
 
 echo 'Done. Choose agent-workbench in Herdr Settings, or run:'
 echo '  herdr-app do layout.switch --name agent-workbench'
