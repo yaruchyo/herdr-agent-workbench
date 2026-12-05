@@ -67,6 +67,84 @@ test('closed projects also hide their background agents; status does not reorder
   assert.deepEqual(agentRows({...input,closedProjects:['p']}),[]);
 });
 
+test('startup resolves core tab labels before panes and never flashes closed or ended agents',()=>{
+  const program={agent:true,name:'Agent'};
+  const catalog=[{id:'p',name:'Open',tabs:[{tab:'a'}]},{id:'closed',name:'Closed',tabs:[{tab:'b'}]}];
+  const input={catalog,closedProjects:['closed'],machines:[{name:null,layout:'loading'}],agents:[],
+    terminals:[{address:'live',state:'live',program,labels:{'herdr.tab':'a'}},
+      {address:'hidden',state:'live',program,labels:{'herdr.tab':'b'}},
+      {address:'helper',state:'live',program,parent:'hidden'}],panes:[],spaces:[]};
+  const ids=()=>agentRows(input).map(r=>r.address);
+  assert.deepEqual(ids(),[]);
+  input.machines[0].layout='ready';assert.deepEqual(ids(),[],'layout readiness alone is not enough');
+  input.spaces=[{id:'space',tabs:[{id:'a'},{id:'b'}]}];
+  assert.deepEqual(ids(),['live'],'labels supply project ownership before panes');
+  assert.equal(agentRows(input)[0].pane,null);
+  input.agents=[{address:'stale',tab:'a',program},{address:'ended',tab:'a',program}];
+  input.terminals.push({address:'ended',state:'exited',program});assert.deepEqual(ids(),['live']);
+  input.panes=[{terminal:'live',tab:'a',pane:'pane-live'}];assert.equal(agentRows(input)[0].pane,'pane-live');
+  input.terminals.push({address:'child',state:'live',program,parent:'live'});assert.deepEqual(ids(),['live','child']);
+  input.terminals[0].state='exited';
+  input.spaces[0].tabs=[];
+  assert.deepEqual(ids(),['child'],'live helper remains owned while its parent is being reconciled');
+  input.terminals.at(-1).state='exited';assert.deepEqual(ids(),[]);
+  assert.deepEqual(withProjects([],catalog,['closed'],input.machines).map(g=>g.id),['p']);
+  assert.deepEqual(withProjects([],catalog,['closed'],[{name:null,layout:'loading'}]),[]);
+});
+
+test('remote core labels are qualified and unavailable machines retain headings, not stale live agents',()=>{
+  const program={agent:true,name:'Agent'},catalog=[{id:'local',name:'Local',tabs:[{tab:'same'}]},
+    {id:'remote',on:'server',name:'Remote',tabs:[{tab:'server/same'}]}];
+  const input={catalog,closedProjects:['local'],machines:[{name:null,layout:'ready'},{name:'server',layout:'ready'}],
+    spaces:[{id:'s',machine:'server',tabs:[{id:'server/same'}]}],
+    terminals:[{address:'server/t1',state:'live',program,labels:{'herdr.tab':'same'}}]};
+  assert.equal(agentRows(input)[0].projectId,'remote');
+  input.machines[1].layout='unavailable';assert.deepEqual(agentRows(input),[]);
+  assert.deepEqual(withProjects([],catalog,input.closedProjects,input.machines).map(g=>g.id),['remote']);
+  input.machines[1].layout='ready';assert.equal(agentRows(input)[0].projectId,'remote');
+});
+
+test('Navigation preserves startup ownership, defers unknown projects and ignores late closed tabs',()=>{
+  const key=n=>'agent-workbench.'+n;
+  const old={id:'known',name:'Known',root:'/p',on:null,worktrees:[{path:'/p',branch:'main'}],tabs:[{tab:'a',key:'old-key',root:'/p'}]};
+  const remote={...old,id:'remote',on:'server',tabs:[{tab:'server/a'}]};
+  const state=new Map([[key('catalog'),[old,remote]],[key('projects'),[old,remote]],[key('closed-projects'),['known']]]);
+  globalThis.testHerdr={state,spaces:[],machines:[{name:null,layout:'loading'},{name:'server',layout:'unavailable'}],run(){}};
+  const nav=Object.assign(Object.create(Navigation.prototype),{inventory:{},followTerminal(){},syncViews(){}});
+  nav.publish([]);
+  assert.deepEqual(state.get(key('catalog')).map(p=>p.tabs.length),[1,1]);
+  testHerdr.machines[0].layout='ready';testHerdr.spaces=[{id:'s',tabs:[{id:'a'},{id:'new'}]}];
+  const locations=[{tab:'a',space:'s',on:null,cwd:'/different/startup/folder',key:'new-key'},
+    {tab:'new',space:'s',on:null,cwd:'/new',key:'new'}];
+  nav.publish(locations);
+  assert.equal(state.get(key('catalog'))[0].id,'known');
+  assert.deepEqual(state.get(key('projects')).map(p=>p.id),['remote'],'no provisional duplicate for known/unknown tabs');
+  nav.inventory.new={root:'/new',common:null,worktrees:[]};nav.publish(locations);
+  assert.equal(state.get(key('projects')).length,2,'new project appears after identity is known');
+  testHerdr.spaces[0].tabs=[{id:'new'}];nav.publish(locations);
+  assert.deepEqual(state.get(key('catalog')).find(p=>p.id==='known').tabs,[],'late scan cannot resurrect closed tab');
+  assert.equal(state.get(key('catalog')).find(p=>p.id==='remote').tabs.length,1);
+});
+
+test('Navigation coalesces structural sync and queued layout commands during repeated redraws',()=>{
+  const key=n=>'agent-workbench.'+n,state=new Map([[key('projects'),[{id:'p',tabs:[{tab:'a'}]}]],[key('project'),'p']]);
+  const root={id:'root',children:[{id:'projects',size:{px:70}},{id:'workspace-view',active:'welcome'},{id:'terminal-panel',active:'terminal-empty'}]};
+  const calls=[],timers=[];
+  globalThis.testHerdr={state,spaces:[{id:'s',tabs:[{id:'a'}]}],focused:{space:'s',tab:'a',pane:'pa'},
+    window:{fullscreen:false},layout:root,run:(...args)=>calls.push(args)};
+  const nav=Object.create(Navigation.prototype);
+  nav.syncViews();nav.syncViews();nav.syncViews();assert.equal(calls.length,2,'one command per pending target');
+  root.children[1].active='workspace';root.children[2].active='terminal-content';nav.syncViews();assert.equal(calls.length,2);
+  testHerdr.focused.tab='gone';nav.syncViews();
+  testHerdr.focused.tab='a';nav.syncViews();assert.equal(calls.at(-1)[1].child,'terminal-content','reverse supersedes queued target');
+  let reconciles=0;nav.reconcileFocus=()=>reconciles++;
+  const cx={timer:{after:(_ms,fn)=>{timers.push(fn);return{cancel(){}};}}};
+  nav.queueFocusSync(cx);timers.shift()(cx);
+  for(let i=0;i<100;i++)nav.queueFocusSync(cx);
+  assert.equal(reconciles,1);assert.equal(timers.length,0);
+  testHerdr.focused.pane='pb';nav.queueFocusSync(cx);timers.shift()(cx);assert.equal(reconciles,2);
+});
+
 import { withProjects, closeAction, projectGroups } from '../mods/workbench-agents/model.js';
 
 test('every open project gets a heading in project order, fallback groups follow', () => {

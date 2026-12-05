@@ -1,4 +1,4 @@
-import { exec, readTextFile, appHome, shared, setShared } from "herdr";
+import { exec, readTextFile, appHome, shared, setShared, machines } from "herdr";
 
 const get = name => shared(`agent-workbench.${name}`);
 const put = (name, value) => setShared(`agent-workbench.${name}`, value);
@@ -21,7 +21,9 @@ export class RepositoryDiscovery {
       this.compacted = true;
     }
     const revision = get("repositories-refresh") || 0;
-    const projects = get("projects") || [];
+    const ready=new Set(machines().filter(m=>m.layout==='ready').map(m=>m.name||null));
+    const closed=new Set(get('closed-projects')||[]);
+    const projects = (get("projects") || []).filter(p=>ready.has(p.on||null)&&!closed.has(p.id));
     // A single owner, two scans at most, and a one-minute cache even on failure.
     for (const project of projects) {
       if (this.running.size >= 2) break;

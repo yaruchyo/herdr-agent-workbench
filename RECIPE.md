@@ -38,6 +38,10 @@ Exact geometry lives in `ui/geometry.json`; semantic color roles are in `COLORS.
 
 - Open Folder resolves a project's real directory and Git identity. Reopening
   reuses its sessions. Closing a project hides it while terminals keep running.
+- Startup resolves saved tab ownership and core labels before showing projects or
+  agents. Only confirmed live agents on ready machines appear; closed-project
+  agents/helpers and missing/ended sessions stay hidden. Unknown projects wait for
+  identity discovery; known sessions are available before Git scans finish.
 - Project and terminal tabs reorder by dragging, with native spring motion.
   The + next to terminals starts a shell in the selected checkout.
 - Drag an agent row vertically within its project. The same `TabDrag` magnetic
