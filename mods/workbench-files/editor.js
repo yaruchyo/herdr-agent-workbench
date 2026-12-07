@@ -61,7 +61,8 @@ export class EditorArea {
     this.publish();
   }
   relative(doc) {
-    return doc ? doc.file.startsWith((this.location?.cwd || '') + '/') ? doc.file.slice(this.location.cwd.length + 1) : doc.file : null;
+    // Project-relative, also for files in a selected worktree; else absolute.
+    return doc ? this.owner.logical?.(doc.file) || doc.file : null;
   }
   open(file, cx, select = true, groupId = null) {
     if (!file || !this.location?.cwd || checking()) return;
@@ -498,7 +499,7 @@ export class EditorArea {
     if(editorGroups(session.layout).length>2)add('unsplit-all','Unsplit All');
     separator();add('copy-path','Copy Absolute Path',Boolean(file));add('copy-relative','Copy Relative Path',Boolean(file));add('copy-name','Copy Filename',Boolean(file));
     add('reveal','Reveal in Finder',Boolean(file)&&!doc?.on);
-    add('project','Select in Project',Boolean(file?.startsWith((this.location?.cwd||'')+'/')));
+    add('project','Select in Project',Boolean(this.owner.logical?.(file)));
     return items;
   }
   menuAction(item,cx,menu=this.menu) {

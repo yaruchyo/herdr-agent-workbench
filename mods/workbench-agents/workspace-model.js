@@ -103,6 +103,9 @@ export function checkoutWorkspaces(project,repositories=[],registered=[]) {
   for(const group of groups.values()){
     group.members.sort((a,b)=>a.name.localeCompare(b.name)||a.cwd.localeCompare(b.cwd));
     group.missing=repositories.filter(r=>!group.members.some(m=>m.repository===r.id)).map(r=>r.name);
+    // A feature is named by its exact branch (feature/x), not its folder name.
+    const branches=[...new Set(group.members.map(m=>m.branch))];
+    if(group!==primary&&branches.length===1&&branches[0]&&branches[0]!=='detached')group.name=branches[0];
   }
   return [primary,...[...groups.values()].filter(w=>w!==primary).sort((a,b)=>a.name.localeCompare(b.name)||a.root.localeCompare(b.root))];
 }

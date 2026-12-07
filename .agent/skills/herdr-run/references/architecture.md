@@ -29,6 +29,8 @@ Services panel ← runner status + discovered unmanaged listeners
 | Existing Commit controller | Captured repository/checkout/file/index operations |
 | Agent during setup | Correct project commands, dependencies, env loading and health contract |
 | `recipe.py` | Local registration, validation, lookup, path expansion, fingerprints, metadata |
+| `previews.py` | Per-service start/stop, per-repository checkout selection, `switch`, Herdr sync |
+| `worktree.py` | `herdr-run worktree`, shared-environment links per repository |
 | `stack.py` | Preparation receipts, desired state, activation, restart, health and recovery |
 | `system.py` | hc adapter, process/listener snapshot, HTTP, preparation subprocesses |
 | `hc` | Persistent terminal and process lifetime |
@@ -71,8 +73,9 @@ isolated execution; changing it in one CLI does not reconfigure Herdr's process.
 
 | Directory | Content |
 | --- | --- |
-| `registrations/` | Canonical project path, full service definitions and explicit named preview checkout mappings |
-| `prepared/` | Dependency-check/preparation receipts per project/service/checkout |
+| `registrations/` | Canonical project path and full service definitions |
+| `prepared/` | Dependency-check/preparation receipts per project/service/environment |
+| `selection.json` | Last CLI `switch` (project, branch) for Herdr to mirror |
 | `stacks/` | Requested/actual/last-good launches, intent, generation, transition and timings |
 
 Project keys combine a sanitized root basename with a hash of its resolved path.
@@ -90,38 +93,28 @@ file, database, package installation or external side effect.
 
 ## Selection and activation
 
-1. `ui/workspaces.js` saves the review selection and launch root. It publishes
-   `agent-workbench.preview-requests[projectId]` containing root, machine,
-   generation (`at`) and exact repository-name → checkout-path pairs.
-2. Repository visibility filters do not remove required runtime members.
-3. The always-present Agents rail consumes new local requests, even when Services
-   is hidden. Old persisted selections are marked handled at initialization.
-4. `services.js` observes the project stack. If desired state is running, it calls
-   `up --if-running --from-herdr --project ... --workspace ... --checkout ...
-   --generation ...`.
-5. The CLI completes partial selections only from an explicitly saved
-   `map-workspace` mapping, rejecting mismatched supplied service paths. Unmapped
-   partial workspaces still fail. The runner records intent under the state lock, serializes activation under
-   the operation lock, and rejects stale request generations.
-6. Prepare validates declared paths/configuration, adopts a checked installation
-   or executes its registered setup. Current-request checks occur around stages;
-   preparation subprocesses are not instantly interrupted mid-command.
-7. Resolve candidate run specifications. Healthy unchanged runs are retained;
-   changed, unhealthy and removed services enter the replacement path.
-8. Check for foreign port owners before shutdown. Stop affected owned terminals,
-   wait for ports to close, then launch replacement terminals through
-   `hc run --bg --no-parent`.
-9. Each launch call returns before readiness waiting. Thus startup overlaps,
-   although issuing the launch calls themselves is sequential. HTTP probes run
-   concurrently using one process/listener snapshot per observation cycle.
-10. Only the current request publishes success. Startup failure stops partial
-    candidates and attempts the captured previous launch. Supersession/Stop must
-    not trigger an unwanted restart. The view suppresses stale notifications.
+State per project (`stacks/KEY.json`): `selected` maps each service to its
+selected checkout folder; `requested`/`active` hold the target (the running
+services and their folders). A target that omits a service stops it.
 
-`restart` delegates to activation rather than implementing another launch path.
-An explicit named restart can also reconcile other changed/unhealthy registered
-services because it uses that common path. `down` changes desired state and
-invalidates pending activation; selecting another worktree then stays idle.
+1. Herdr Worktrees: `ui/workspaces.js:selectWorkspace` saves the review selection
+   and publishes `agent-workbench.preview-requests[projectId]` with a generation
+   and exact `[git common dir, checkout]` members (filters never remove members).
+2. The always-present Agents rail calls `herdr-run follow --from-herdr
+   --generation G --checkout COMMON=CHECKOUT ...` for each new request.
+3. `previews.follow` links shared files, maps members to services of **every**
+   registration by repository identity, records `selected`, and restarts only
+   running services whose folder changes (`Stacks.up(..., if_running=True)`).
+4. CLI `herdr-run switch BRANCH` builds the same members from `git worktree list`
+   of the project's repositories, calls `follow`, writes `selection.json` and runs
+   `herdr-app do workbench-nav.sync-selection`; Navigation reads it via
+   `herdr-run selection` and calls `selectBranch`, so Worktrees, Project and
+   Commit follow (that selection's own follow is then a no-op).
+5. `up NAME` adds services to the target on their selected folders (stale
+   folders fall back to the primary); `down NAME` removes them.
+6. Activation (stack.py) is unchanged: prepare, compare run specs, keep healthy
+   unchanged runs, stop/launch changed ones, health-check, recover on failure,
+   reject stale generations; Stop never triggers a rollback restart.
 
 ## Readiness and status
 

@@ -1,6 +1,8 @@
-"""One preview per project. Prepare once, launch independent services together,
-observe the same health contract everywhere, recover the last working launch.
-hc owns processes; this module owns only transitions between checkout sets.
+"""One preview stack per registered project. A target names the services that
+should run and the checkout folder of each; services absent from it are stopped.
+Prepare once, launch changed services together, observe the same health contract
+everywhere, recover the last working launch. hc owns processes; this module owns
+only transitions between targets. previews.py decides what a target contains.
 """
 from __future__ import annotations
 
@@ -227,6 +229,8 @@ class Stacks:
         explicit check may adopt an existing environment without reinstalling.
         """
         for service in recipe.services:
+            if service.name not in target["checkouts"]:
+                continue
             current()
             folder = Path(target["checkouts"][service.name])
             if not folder.is_dir():
@@ -234,13 +238,16 @@ class Stacks:
             for name in service.requires:
                 if not Path(recipes.expand(str(folder / name), recipe.root, folder)).exists():
                     raise StackError(f"{service.title}: missing {name}", service.name)
-            if service.env_file and not Path(recipes.expand(service.env_file, recipe.root, folder)).is_file():
+            if service.env_file and not recipes.env_path(service, recipe.root, folder).is_file():
                 raise StackError(f"{service.title}: configuration file unavailable", service.name)
             if not service.prepare and not service.check:
                 continue
             expected = recipes.fingerprint(service, folder, path)
             outputs = [Path(recipes.expand(str(folder / name), recipe.root, folder)) for name in service.outputs]
-            receipt_key = hashlib.sha256(f"{recipe.root}:{service.name}:{folder}".encode()).hexdigest()
+            # Keyed by the installed environment, not the checkout: worktrees share
+            # one environment (symlinked), so a switch never re-verifies it.
+            environment = sorted(str(o.resolve()) for o in outputs) or [str(folder)]
+            receipt_key = hashlib.sha256(f"{recipe.root}:{service.name}:{environment}".encode()).hexdigest()
             receipts = Store(self.store.root.parent / "prepared")
             # prepare and up may be called by separate agents at the same time.
             with receipts.lock(receipt_key, "operation"):
@@ -256,9 +263,13 @@ class Stacks:
                     if not service.prepare:
                         raise StackError(f"{service.title}: setup check failed. Ask the agent to prepare the environment "
                                          f"and register a setup command.\n{output[-2000:]}", service.name)
-                    # Never modify an environment used by a live preview during preflight.
+                    # Never modify an environment used by a live service that keeps
+                    # running. This service, and services this target moves to
+                    # another checkout, restart after preparation anyway.
                     active = self.store.read(stack_key(recipe.root)).get("active") or {}
-                    for run in active.get("runs", {}).values():
+                    for name, run in active.get("runs", {}).items():
+                        if name == service.name or target["checkouts"].get(name, run["cwd"]) != run["cwd"]:
+                            continue
                         active_folder = Path(run["cwd"]).resolve()
                         if folder.resolve() == active_folder or any(o.resolve().is_relative_to(active_folder) for o in outputs):
                             raise StackError(f"{service.title}: environment update overlaps the running preview; "
@@ -277,8 +288,10 @@ class Stacks:
     def _runs(self, recipe, key, target, path):
         runs = {}
         for s in recipe.services:
+            if s.name not in target["checkouts"]:
+                continue
             cwd = target["checkouts"][s.name]
-            env_file = recipes.expand(s.env_file, recipe.root, cwd) if s.env_file else ""
+            env_file = recipes.env_path(s, recipe.root, cwd) if s.env_file else ""
             runs[s.name] = {"name": terminal_name(key, s), "service": s.name, "label": s.title,
                 "cwd": cwd, "argv": [recipes.expand(a, recipe.root, cwd) for a in s.start],
                 "path": path, "env": {k: recipes.expand(v, recipe.root, cwd) for k, v in s.env.items()},
@@ -351,19 +364,36 @@ class Stacks:
             if snap.listeners.get(r["port"]) and not snap.owns(r["name"], r["port"]):
                 raise StackError(f"Port {r['port']} ({r['label']}) belongs to another process", r["service"])
 
-    def status(self):
+    def status(self, recipes_=()):
+        """Every registered service (stopped ones too) plus any remaining stacks."""
         entries, all_runs = [], {}
-        for key in self.store.keys():
+        known = {stack_key(r.root): r for r in recipes_}
+        for key in dict.fromkeys([*known, *self.store.keys()]):
             state = self.store.read(key)
+            if key not in known and not state.get("project"):
+                continue
             display = state.get("launching") or state.get("active") or state.get("failed_launch") or state.get("last_good") or {}
+            if state.get("desired") == "stopped" or not state.get("desired"):
+                display = {}
             runs = display.get("runs", {})
+            if key not in known and not runs:
+                continue  # an unregistered project with nothing running
             all_runs.update({f"{key}/{name}": r for name, r in runs.items()})
-            entries.append((key, state, display, runs))
+            entries.append((key, state, display, runs, known.get(key)))
         observed = self._observe(all_runs) if all_runs else {}
         result = []
-        for key, state, display, runs in entries:
+        for key, state, display, runs, recipe in entries:
             transition = state.get("transition", {})
             services = []
+            selected = state.get("selected", {})
+            for service in (recipe.services if recipe else ()):
+                if service.name in runs:
+                    continue
+                cwd = selected.get(service.name) or str((recipe.root / service.repo).resolve())
+                services.append({"name": service.name, "label": service.title, "port": service.port,
+                    "url": f"http://localhost:{service.port}", "state": "stopped", "terminal": None,
+                    "cwd": cwd, "details": [],
+                    "error": transition.get("error", "") if transition.get("service") == service.name else ""})
             for name, r in runs.items():
                 obs = observed[f"{key}/{name}"]
                 live = obs["terminal"] and obs["terminal"].get("state") == "live"
@@ -375,7 +405,9 @@ class Stacks:
                     "terminal": obs["terminal"]["address"] if live else None,
                     "cwd": r["cwd"], "details": r.get("details", []),
                     "error": transition.get("error", "") if transition.get("service") == name else ""})
-            result.append({"key": key, "project": state["project"], "desired": state.get("desired", "stopped"),
+            order = [s.name for s in recipe.services] if recipe else []
+            services.sort(key=lambda s: order.index(s["name"]) if s["name"] in order else len(order))
+            result.append({"key": key, "project": state.get("project") or str(recipe.root), "desired": state.get("desired", "stopped"),
                 "workspace": (state.get("active") or {}).get("workspace"),
                 "requested": (state.get("requested") or {}).get("workspace"),
                 "transition": transition, "services": services})

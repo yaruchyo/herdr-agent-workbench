@@ -7,7 +7,6 @@ import { agents, terminals, panes, spaces, focused, layout, theme, shared, setSh
 import { agentRows, agentTabs, projectGroups, withProjects, closeAction, STATES, findNode } from "./model.js";
 import { createServices } from "./services.js";
 import { stackSummary } from "./services-model.js";
-import { workspaceSelection } from "./workspace-model.js";
 import { createAgentActions, FOLLOW_UP_ICON } from "./agent-actions.js";
 import { createContextMenu } from "./context-menu.js";
 import { createHistory } from "./history.js";
@@ -147,24 +146,20 @@ export default class WorkbenchAgents extends View {
       this.handled[project] = request.at;
       cx.spawn(async () => {
         try {
-          const output = await this.services.follow(request.root, request.workspace, request.at);
+          const {results, warnings} = await this.services.follow(request.workspace, request.at);
+          if (warnings.length) notify({title:"Shared data not linked", level:"warning", body:warnings.join("\n")});
           if (shared(PREVIEW_REQUESTS)?.[project]?.at !== request.at) return;
-          if (/^(The preview is not running|Superseded)/.test(output)) return;
-          notify({title:`Preview: ${request.workspace.name}`, level:"success", body:output.split("\n").slice(1).join("\n")});
+          const name = path => path.split("/").pop();
+          const failed = results.filter(r => r.outcome === "failed"), ready = results.filter(r => r.outcome === "ready");
+          if (failed.length) throw Error(failed.map(r => `${name(r.project)}: ${r.error}`).join("\n"));
+          if (ready.length) notify({title:`Preview: ${request.workspace.name}`, level:"success",
+            body:ready.map(r => `${name(r.project)}: ${(r.restarted || r.services).join(", ")} now serve ${request.workspace.name}`).join("\n")});
         } catch (error) {
           if (shared(PREVIEW_REQUESTS)?.[project]?.at === request.at)
             notify({title:"Preview switch failed — see Services", level:"error", body:String(error.message || error)});
         }
       });
     }
-  }
-
-  // The checkout set selected in Worktrees for a project, as herdr-run needs it.
-  selectedWorkspace(projectId) {
-    const project = (shared(KEY + "catalog") || shared(KEY + "projects") || []).find(p => p.id === projectId);
-    const selected = project && workspaceSelection(project, shared(KEY + "repositories"), shared(KEY + "feature-workspaces"),
-      shared(KEY + "workspace-selections"), {});
-    return selected && !selected.unavailable ? {name:selected.name, members:selected.members.map(m => [m.name, m.cwd])} : null;
   }
 
   // One service action at a time; the rescan then shows the new state.
@@ -418,26 +413,18 @@ export default class WorkbenchAgents extends View {
       .on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(label);
   }
 
-  // Preview stack header: which worktree runs, what is selected, what is happening.
+  // Stack header: what is happening. Servers start/stop individually (row
+  // actions) on the checkout selected for their repository in Worktrees.
   stackHeader(group) {
     const t = theme(), stack = group.stack, root = group.members[0].root;
-    const selected = this.selectedWorkspace(group.id);
-    const s = stackSummary(stack, selected?.name), busy = s.busy || this.serviceBusy === "stack:" + stack.key;
-    // A failed switch that restored the previous worktree still has a running preview.
-    const text = s.busy ? `${PHASES[s.phase]} ${s.target}` :
-      s.phase === "failed" ? (s.running ? `${s.preview} · ${s.target} failed` : "Failed") : s.running ? s.preview : "Stopped";
-    const tip = [s.running && `Preview runs ${s.preview}`, selected && `Selected in Worktrees: ${selected.name}`,
-      s.error].filter(Boolean).join("\n");
-    const act = (name, action) => this.smallButton(`stack-${stack.key}-${name.toLowerCase()}`, name,
-      cx => this.serviceAction("stack:" + stack.key, action, cx));
-    const start = () => selected ? this.services.up(root, selected) : Promise.reject(Error("Select a worktree first"));
-    return h_flex().id(`stack-${stack.key}`).flex_none().gap(2).items_center().tooltip(tip || text)
+    const s = stackSummary(stack, null), busy = s.busy || this.serviceBusy === "stack:" + stack.key;
+    const live = stack.services.some(v => v.state !== "stopped");
+    const text = s.busy ? `${PHASES[s.phase]} ${s.target}` : s.phase === "failed" ? "Failed" : live ? "Running" : "Stopped";
+    return h_flex().id(`stack-${stack.key}`).flex_none().gap(2).items_center().tooltip(s.error || text)
       .when(busy, e => e.child(svg("mods/workspace-chrome/spinner.svg").size(11).text_color(t.muted).spin(900)))
-      .child(div().max_w(150).truncate().text_size(10).text_color(s.phase === "failed" ? t.blocked : s.mismatch ? t.dim : t.muted)
-        .child(text + (s.mismatch && !s.busy ? " ≠ selection" : "")))
-      .when(!busy && s.running, e => e.child(act("Stop", () => this.services.down(root))))
-      .when(!busy && (!s.running || s.mismatch || s.phase === "failed"), e => e.child(
-        act(s.phase === "failed" ? "Retry" : s.running ? "Use selection" : "Start", start)));
+      .child(div().max_w(150).truncate().text_size(10).text_color(s.phase === "failed" ? t.blocked : t.muted).child(text))
+      .when(!busy && live, e => e.child(this.smallButton(`stack-${stack.key}-stop`, "Stop all",
+        cx => this.serviceAction("stack:" + stack.key, () => this.services.down(root), cx))));
   }
 
   // herdr-run services: click expands details; ports still open directly.
@@ -473,6 +460,10 @@ export default class WorkbenchAgents extends View {
               cx => { shown ? this.revealed.delete(id) : this.revealed.add(id); cx.notify(); }) : null);
         }))
         .child(h_flex().id(`service-${s.key}-actions`).pt(2).gap(2)
+          .when(s.state === "stopped", e => e.child(this.smallButton(`service-${s.key}-start`, "Start",
+            cx => this.serviceAction(s.key, () => this.services.up(s.root, s.name), cx))))
+          .when(s.state !== "stopped", e => e.child(this.smallButton(`service-${s.key}-stop`, "Stop",
+            cx => this.serviceAction(s.key, () => this.services.down(s.root, s.name), cx))))
           .when(Boolean(s.terminal), e => e
             .child(this.smallButton(`service-${s.key}-logs`, "Logs", () => run("terminal.peek", {terminal:s.terminal})))
             .child(this.smallButton(`service-${s.key}-restart`, "Restart",

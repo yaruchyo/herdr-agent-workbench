@@ -53,13 +53,43 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
 }
 
 function location(review = workspaceLocation() || shared("agent-workbench.review")) {
-  return { cwd: review?.cwd || null, on: review?.on || null, space: review?.project || null };
+  return { cwd: review?.cwd || null, on: review?.on || null, space: review?.project || null,
+    workspace: review?.workspace || null, mounts: review?.mounts || [] };
 }
 const key = () => JSON.stringify(location());
 const PER_FOLDER = 500, TOTAL = 5000;
 const parentPath = path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
 const inside = (path, folder) => path === folder || path.startsWith(folder + '/');
 const entryOrder = (a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name);
+const longest = (mounts, test) => mounts.filter(test).sort((a, b) => b.logical.length - a.logical.length)[0];
+
+// Tree rows use project-relative (logical) paths; reads/writes use the checkout
+// selected for the owning repository (physical). Nested repositories win.
+function physicalPath(context, path = '') {
+  if (!context?.cwd) return null;
+  const absolute = path ? `${context.cwd}/${path}` : context.cwd;
+  const mount = longest(context.mounts || [], m => inside(absolute, m.logical));
+  return mount ? mount.physical + absolute.slice(mount.logical.length) : absolute;
+}
+function logicalPath(context, file) {
+  if (!context?.cwd || !file) return null;
+  const mount = (context.mounts || []).filter(m => inside(file, m.physical)).sort((a, b) => b.physical.length - a.physical.length)[0];
+  const absolute = mount ? mount.logical + file.slice(mount.physical.length) : file;
+  if (!inside(absolute, context.cwd)) return null;
+  return absolute === context.cwd ? '' : absolute.slice(context.cwd.length + 1);
+}
+// Managed checkouts are reached through their repositories, never browsed raw.
+// A feature checkout of an outer repository lacks nested repositories: show them.
+function projectEntries(context, path, entries) {
+  const absolute = path ? `${context.cwd}/${path}` : context.cwd;
+  const out = entries.filter(entry => entry.name !== '.worktrees');
+  for (const mount of context.mounts || []) {
+    if (!mount.logical.startsWith(absolute + '/')) continue;
+    const name = mount.logical.slice(absolute.length + 1).split('/')[0];
+    if (!out.some(entry => entry.name === name)) out.push({ name, dir: true });
+  }
+  return out;
+}
 
 async function directory(path, on) {
   const windowsDirectory = async () => {
@@ -143,9 +173,9 @@ export default class Files extends View {
     context.treeRevision = (context.treeRevision || 0) + 1;
     const dirty = context.dirtyFolders ||= new Set();
     for (const absolute of paths) {
-      if (absolute === context.cwd) { context.fullTreeRefresh = true; continue; }
-      if (!absolute.startsWith(context.cwd + '/')) continue;
-      const path = absolute.slice(context.cwd.length + 1);
+      const path = logicalPath(context, absolute);
+      if (path === '') { context.fullTreeRefresh = true; continue; }
+      if (path === null) continue;
       if (this.folders.has(path)) dirty.add(path);
       let parent = parentPath(path);
       while (parent && !this.folders.has(parent)) parent = parentPath(parent);
@@ -170,7 +200,7 @@ export default class Files extends View {
       }
     };
     try {
-      const entries = await directory(path ? `${root}/${path}` : root, on);
+      const entries = projectEntries(context, path, await directory(physicalPath(context, path), on));
       if (!current()) { retry(); return; }
       this.setFolderEntries(this.entries, path, entries, this);
       context.treeRevision = revision + 1;
@@ -194,7 +224,7 @@ export default class Files extends View {
       for (const path of [...paths].sort((a,b) => a.split('/').length - b.split('/').length || a.localeCompare(b))) {
         if (!current()) { retry(); return false; }
         if (path && (!this.folders.has(path) || [...removed].some(folder => inside(path,folder)))) continue;
-        const entries = await directory(path ? `${context.cwd}/${path}` : context.cwd, context.on);
+        const entries = projectEntries(context, path, await directory(physicalPath(context, path), context.on));
         if (!current()) { retry(); return false; }
         const directories = new Set(entries.filter(entry => entry.dir).map(entry => path ? `${path}/${entry.name}` : entry.name));
         for (const folder of this.folders) if (parentPath(folder) === path && !directories.has(folder)) removed.add(folder);
@@ -223,7 +253,7 @@ export default class Files extends View {
         this.context.watch?.pending?.cancel();
       }
       const saved = this.saved.get(next);
-      this.context = { key: next, cwd, on, dirtyAt: 0, treeRevision: 0, dirtyFolders: new Set() }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
+      this.context = { key: next, cwd, on, mounts: at.mounts || [], dirtyAt: 0, treeRevision: 0, dirtyFolders: new Set() }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
       this.pending = new Set(); this.marks = {}; this.file = null; this.error = null; this.limited = false;
       this.loading = false;
       this.editor.activate(at, cx);
@@ -315,12 +345,14 @@ export default class Files extends View {
     cx.notify();
   }
 
+  physical(path) { return physicalPath(this.context, path); }
+  logical(file) { return logicalPath(this.context, file); }
   show(path, cx) {
     if (!path || !cx) return;
-    this.editor.open(path.startsWith("/") ? path : `${this.root}/${path}`, cx);
+    this.editor.open(path.startsWith("/") ? path : this.physical(path), cx);
   }
   fileActionCompleted(menu, action, result, cx) {
-    const source = menu.relative, destination = result.path?.slice(this.root.length + 1);
+    const source = menu.relative, destination = result.path ? this.logical(result.path) : null;
     const cursorPath = this.visibleRows?.[this.cursor]?.path;
     if (action === 'rename' || action === 'delete') {
       const remap = path => path === source || path.startsWith(source + '/') ? action === 'delete' ? null : destination + path.slice(source.length) : path;
@@ -338,8 +370,8 @@ export default class Files extends View {
       if (this.file) this.file = remap(this.file);
       this.cursorPath = cursorPath ? remap(cursorPath) : null;
     }
-    const affected = action === 'paste' ? result.paths || [] : [result.path || `${this.root}/${source}`];
-    if (action === 'rename') affected.push(`${this.root}/${source}`);
+    const affected = action === 'paste' ? result.paths || [] : [result.path || this.physical(source)];
+    if (action === 'rename') affected.push(this.physical(source));
     this.queueTreeRefresh(affected);
     this.context.catchUp = true; this.context.dirtyAt = Date.now() + 1;
     this.refresh(cx);
@@ -347,8 +379,9 @@ export default class Files extends View {
     if (action === 'rename' || action === 'duplicate') this.revealFile(result.path,cx);
   }
   revealFile(file,cx) {
-    if(!file.startsWith(this.root+"/"))return;
-    const context=this.context,path=file.slice(this.root.length+1),parts=path.split("/");
+    const context=this.context,path=this.logical(file);
+    if(!path)return;
+    const parts=path.split("/");
     cx.spawn(async cx=>{
       try {
         let folder="";
@@ -371,13 +404,14 @@ export default class Files extends View {
     if (out.length >= TOTAL || depth > 40) return out;
     for (const entry of this.entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
-      const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path);
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), real = this.physical(path);
       this.visibleRows.push({path,dir:entry.dir});
       const row = h_flex().id(`file-${path}`).h(24).flex_none().pl(8 + depth * 16).pr(8).gap(5).items_center().rounded(RADIUS.control).cursor_pointer().bg(this.file===path?t.selected:t.background).hover(s => s.bg(this.file===path?t.selected:t.hover))
+        .when(real !== `${this.root}/${path}`, e => e.tooltip(real))
         .when(entry.dir,e=>e.on_click((_e,cx)=>{this.treeFocus.focus();this.cursor=this.visibleRows.findIndex(r=>r.path===path);this.toggle(path,cx);}))
         .when(!entry.dir,e=>e.on_mouse_down("left",(event,cx)=>{
           this.cursor=this.visibleRows.findIndex(r=>r.path===path);
-          this.editor.startDrag(`${this.root}/${path}`,null,event,cx,true);
+          this.editor.startDrag(this.physical(path),null,event,cx,true);
         }))
         .child(entry.dir ? svg(`mods/workbench-nav/icons/${open ? "chevronDown" : "chevronRight"}.svg`).size(16).flex_none().text_color(t.dim) : div().w(16).flex_none())
         .child(svg(`mods/workbench-nav/icons/${entry.dir ? "folder" : "file"}.svg`).size(16).flex_none().text_color(t.muted))
@@ -410,7 +444,7 @@ export default class Files extends View {
     this.cursorPath = null; this.visibleRows=[];
     const header = panelHeader("project-tree-header", t).px(10).gap(5)
         .child(div().flex_1().min_w(0).truncate().font_semibold().tooltip(this.root||"")
-          .child(review?.name || this.root?.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || ""))
+          .child([this.root?.replace(/[\\/]+$/, "").split(/[\\/]/).pop(), review?.workspace && review.name].filter(Boolean).join(" · ")))
         .child(div().id("project-collapse").size(24).flex_none().flex().items_center().justify_center().rounded(RADIUS.control).tooltip("Collapse All").cursor_pointer().hover(e=>e.bg(t.hover))
           .on_click((_e,cx)=>{this.folders.clear();if(this.context)this.context.treeRevision=(this.context.treeRevision||0)+1;cx.notify();}).child(svg("mods/workbench-nav/icons/collapseAll.svg").size(16).text_color(t.muted)));
     const tree = panelShell("project-tree-panel", t)

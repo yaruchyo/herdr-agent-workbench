@@ -15,6 +15,70 @@ def inventory(root):
             elif value.startswith('prunable'):current['unavailable']=True
     return out
 
+SHARED=('.venv','node_modules')
+
+def exclude(root,pattern):
+    """Append to .git/info/exclude: local to this machine, shared by its worktrees, never committed."""
+    path=Path(git(root,'rev-parse','--path-format=absolute','--git-common-dir'))/'info'/'exclude'
+    lines=path.read_text().splitlines() if path.exists() else []
+    if pattern not in lines:
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text('\n'.join([*lines,pattern])+'\n')
+
+def exclude_worktrees(project):
+    """Keep managed checkouts out of the enclosing repository's Commit view."""
+    try:top=Path(git(project,'rev-parse','--show-toplevel')).resolve()
+    except ValueError:return
+    exclude(project,'/'+(Path(project).resolve()/'.worktrees').relative_to(top).as_posix()+'/')
+
+def ignored(root,path):
+    return subprocess.run(['git','check-ignore','-q','--',path],cwd=root).returncode==0
+
+def link_shared(primary,worktree,extra=(),folders=('',)):
+    """One environment per repository: symlink the primary's Git-ignored local
+    configuration and installed packages into a worktree, so every worktree reads
+    the same .env and uses the same .venv/node_modules. Never overwrites a file.
+
+    Candidates: .env*, .venv and node_modules in each folder (repository root by
+    default), plus extra paths. A candidate is linked at its shortest ignored
+    prefix, e.g. build-runtime/node_modules/x links build-runtime/node_modules."""
+    primary,worktree=Path(primary),Path(worktree)
+    candidates=list(extra)
+    for folder in folders:
+        base=primary/folder
+        candidates+=[(Path(folder)/name).as_posix() for name in SHARED]
+        candidates+=[(Path(folder)/p.name).as_posix() for p in sorted(base.glob('.env*'))]
+    linked=[]
+    for candidate in dict.fromkeys(candidates):
+        parts=Path(candidate).parts
+        if not parts or '..' in parts or Path(candidate).is_absolute():continue
+        for index in range(1,len(parts)+1):
+            name=Path(*parts[:index]).as_posix();source=primary/name
+            if not (source.exists() or source.is_symlink()):break
+            if not ignored(primary,name):continue
+            target=worktree/name
+            # An ignored folder that also holds tracked files (e.g. `data` with a
+            # committed spreadsheet) exists in the worktree: link inside it.
+            if target.is_dir() and not target.is_symlink() and index<len(parts):continue
+            if not (target.exists() or target.is_symlink()) and target.parent.is_dir():
+                target.symlink_to(os.path.relpath(source,target.parent))
+                # A directory pattern such as `.venv/` does not match the symlink itself.
+                if not ignored(worktree,name):exclude(primary,'/'+name)
+                linked.append(name)
+            break
+    return linked
+
+def blocked_links(primary,worktree,paths):
+    """Shared paths the worktree holds as its own separate file/folder instead of
+    a link to the primary (never replaced automatically)."""
+    blocked=[]
+    for path in paths:
+        source,target=Path(primary)/path,Path(worktree)/path
+        if (source.exists() and target.exists()
+                and not any(p.is_symlink() for p in [target,*target.parents][:len(Path(path).parts)])):
+            blocked.append(path)
+    return blocked
+
 def checkout(request):
     project=Path(request['root']).resolve();name=request['name'];remote=request.get('remote',False)
     local_name=name.split('/',1)[1] if remote else name
@@ -56,6 +120,7 @@ def checkout(request):
         plans.append((repo,root,dest,tree,ref,branch_exists))
     plans.sort(key=lambda p:len(p[2].parts))
     result['state']='creating';persist()
+    exclude_worktrees(project)
     for repo,root,dest,tree,ref,branch_exists in plans:
         try:
             if not tree:
@@ -63,6 +128,7 @@ def checkout(request):
                 args=['worktree','add']
                 if remote and not branch_exists:args+=['--track','-b',local_name]
                 git(root,*args,str(dest),local_name if branch_exists else ref)
+                link_shared(root,dest,request.get('links',()))
             if git(dest,'branch','--show-current')!=local_name:raise ValueError('Checkout branch changed during operation')
             result['members'].append({'repository':repo['id'],'name':repo['name'],'cwd':str(dest),'branch':local_name})
             result['outcomes'].append({'name':repo['name'],'state':'reused' if tree else 'created','path':str(dest)})
@@ -134,11 +200,13 @@ def create(request):
     # The outer repository, if included, must be checked out before its children.
     plans.sort(key=lambda p:len(p[2].parts))
     result={'id':'branch:'+name,'name':name,'root':str(folder),'members':[],'errors':[]}
+    exclude_worktrees(project)
     for repo,root,destination,sha in plans:
         try:
             destination.parent.mkdir(parents=True,exist_ok=True)
             git(root,'worktree','add','-b',name,str(destination),sha)
-            result['members'].append({'repository':repo['id'],'name':repo['name'],'cwd':str(destination),'branch':name})
+            linked=link_shared(root,destination,request.get('links',()))
+            result['members'].append({'repository':repo['id'],'name':repo['name'],'cwd':str(destination),'branch':name,'linked':linked})
         except Exception as error:
             result['errors'].append(repo['name']+': '+str(error))
             break

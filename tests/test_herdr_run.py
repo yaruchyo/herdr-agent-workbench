@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'mods/workbench-agents'))
 from herdr_services import cli, recipe as recipes
+from herdr_services.previews import Previews
 from herdr_services.stack import Stacks, StackError, Store, Superseded, stack_key, terminal_name
 from herdr_services.system import System, Snapshot, CoreError
 
@@ -148,12 +149,13 @@ class PreparationTests(Fixture):
         self.assertEqual(len(self.actions('prepare')),count)
         self.assertFalse((self.feature/'api/.env').exists())
         self.assertEqual(self.stacks.status()[0]['services'][0]['details'][0]['value'],'local@example.test')
+        # The service being (re)started may update its own environment.
         (self.feature/'api/lock').write_text('2')
-        with self.assertRaisesRegex(StackError,'overlaps the running preview'):
-            self.up(True)
-        self.stacks.down(self.recipe)
         self.up(True)
         self.assertEqual(len(self.actions('prepare')),count+1)
+        # A service that keeps running protects the environment it uses.
+        with self.assertRaisesRegex(StackError,'overlaps the running preview'):
+            self.stacks.prepare(self.recipe,{'workspace':'x','checkouts':{'web':str(self.feature/'api')}},'/tools')
 
     def test_unverified_install_is_not_silently_adopted(self):
         for n in ['api','web']:(self.root/n/'deps').mkdir()
@@ -289,44 +291,35 @@ class LifecycleTests(Fixture):
 
 
 class StorageAndBoundaryTests(Fixture):
-    def test_named_mapping_completes_frontend_only_selection_and_reuses_api(self):
-        self.up()
-        before_api = self.stacks.status()[0]['services'][0]['terminal']
-        mapping = {'api': str(self.root/'api'), 'web': str(self.feature/'web')}
-        with contextlib.redirect_stdout(io.StringIO()):
-            code = cli.main(['map-workspace', 'feature', '--project', str(self.root),
-                             '--checkout', 'api='+mapping['api'], '--checkout', 'web='+mapping['web']])
-        self.assertEqual(code, 0)
-        recipe = recipes.load(self.root)
-        target = cli.target_for(recipe, self.root, {'web': mapping['web']}, 'feature')
-        self.assertEqual(target, {'workspace': 'feature', 'checkouts': mapping})
-        self.stacks.up(recipe, target)
-        self.assertEqual(len(self.actions('stop')), 1)
-        self.assertEqual(self.stacks.status()[0]['services'][0]['terminal'], before_api)
-        self.assertEqual(self.state()['active']['checkouts'], mapping)
-        self.assertEqual(cli.target_for(recipe, self.root, {}, 'feature'), target)
-        self.assertEqual(cli.target_for(recipe, self.root, {}, None)['checkouts'], self.target()['checkouts'])
+    def test_servers_start_and_stop_individually_and_follow_their_selection(self):
+        previews=Previews(self.stacks)
+        previews.start(self.recipe,['api'],'/tools')
+        self.assertEqual([t['cwd'] for t in self.system.terminals if t['state']=='live'],[str(self.root/'api')])
+        # Selecting a stopped service's checkout records it without starting it.
+        self.assertEqual(previews.select(self.recipe,{'web':str(self.feature/'web')},'feature'),'unchanged')
+        self.assertEqual(len(self.actions('launch')),1)
+        previews.start(self.recipe,['web'])
+        self.assertEqual(self.actions('launch')[-1][2],str(self.feature/'web'))
+        api=self.stacks.status([self.recipe])[0]['services'][0]['terminal']
+        # Moving one running service restarts only that service.
+        previews.select(self.recipe,{'web':str(self.root/'web')},'main')
+        self.assertEqual(self.stacks.status([self.recipe])[0]['services'][0]['terminal'],api)
+        self.assertEqual(previews.select(self.recipe,{'web':str(self.root/'web')},'main'),'unchanged')
+        previews.stop(self.recipe,['web'])
+        states={s['name']:s['state'] for s in self.stacks.status([self.recipe])[0]['services']}
+        self.assertEqual(states,{'api':'ready','web':'stopped'})
+        previews.stop(self.recipe)
+        self.assertEqual(previews.select(self.recipe,{'api':str(self.feature/'api')},'feature'),'idle')
+        self.assertFalse(self.system.ports)
 
-    def test_named_mapping_rejects_ambiguous_or_incomplete_targets_and_preserves_registration(self):
-        mapping = {'api': str(self.root/'api'), 'web': str(self.feature/'web')}
-        recipes.map_workspace(self.root, 'feature', mapping)
-        recipe = recipes.load(self.root)
-        with self.assertRaisesRegex(recipes.RecipeError, 'differs from'):
-            cli.target_for(recipe, self.root, {'web': str(self.root/'web')}, 'feature')
-        with self.assertRaisesRegex(recipes.RecipeError, 'no checkout'):
-            cli.target_for(recipe, self.root, {'web': str(self.feature/'web')}, 'unmapped')
-        before = recipe.path.read_bytes()
-        for invalid in ({'web': mapping['web']}, {**mapping, 'api': 'relative'}, {**mapping, 'api': str(self.root/'missing')}):
-            with self.assertRaises(recipes.RecipeError):
-                recipes.map_workspace(self.root, 'feature', invalid)
-            self.assertEqual(recipe.path.read_bytes(), before)
-        recipes.register(self.root, [dict(name='web', repo='web', port=5173, start=['serve', '5173'])])
-        self.assertEqual(recipes.load(self.root).workspaces, {'feature': mapping})
-        self.assertEqual(recipe.path.stat().st_mode & 0o777, 0o600)
-        shutil.rmtree(self.feature/'web')
-        with self.assertRaisesRegex(StackError, 'no web checkout'):
-            self.stacks.up(recipes.load(self.root), cli.target_for(recipes.load(self.root), self.root, {}, 'feature'), tool_path='/tools')
-        self.assertFalse(self.actions('stop'))
+    def test_stale_selection_falls_back_to_primary_and_status_lists_stopped_servers(self):
+        previews=Previews(self.stacks)
+        previews.select(self.recipe,{'api':str(self.feature/'api')},'feature')
+        shutil.rmtree(self.feature/'api')
+        previews.start(self.recipe,['api'],'/tools')
+        self.assertEqual(self.actions('launch')[-1][2],str(self.root/'api'))
+        services=self.stacks.status([self.recipe])[0]['services']
+        self.assertEqual([(s['name'],s['state']) for s in services],[('api','ready'),('web','stopped')])
 
     def test_json_registration_import_requires_no_source_file_in_project(self):
         data={'services':[dict(name='api',repo='api',port=8000,start=['serve','8000'])]}
@@ -344,6 +337,11 @@ class StorageAndBoundaryTests(Fixture):
                 '--port','9990','--health','http://localhost:9990/', '--','worker','9990']),0)
         current=recipes.load(self.root)
         self.assertEqual([s.name for s in current.services],['api','web','jobs'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(['register','jobs','--update','--project',str(self.root),'--share','data/jobs.db',
+                '--timeout','30']),0)
+        jobs=recipes.load(self.root).service('jobs')
+        self.assertEqual((jobs.shared,jobs.timeout,jobs.start,jobs.health),(('data/jobs.db',),30,('worker','9990'),'http://localhost:9990/'))
         self.assertEqual(set(self.root.rglob('*')),before)
         self.assertEqual(current.path.stat().st_mode & 0o777,0o600)
         with self.assertRaises(recipes.RecipeError):
@@ -371,12 +369,13 @@ class StorageAndBoundaryTests(Fixture):
         snap.listeners[8000].add(90)
         self.assertFalse(snap.owns('api',8000))
 
-    def test_cli_help_and_missing_mapping(self):
+    def test_cli_help_and_unknown_server(self):
         out=io.StringIO()
         with contextlib.redirect_stdout(out):self.assertEqual(cli.main(['--help']),0)
-        self.assertIn('herdr-run status',out.getvalue())
-        with self.assertRaises(recipes.RecipeError):cli.target_for(self.recipe,self.feature,{'api':'x'},'feature')
-        self.assertEqual(recipes.workspace_root(self.recipe,self.feature/'web'),self.feature)
+        self.assertIn('herdr-run switch BRANCH',out.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cli.main(['up','nope','--project',str(self.root)],system=self.system,store=self.store),1)
+        self.assertIn('No registered server',err.getvalue())
 
 
 if __name__=='__main__':

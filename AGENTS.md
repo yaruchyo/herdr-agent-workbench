@@ -30,7 +30,15 @@ read [.agent/skills/herdr-run/SKILL.md](.agent/skills/herdr-run/SKILL.md).
 ## Behavior to preserve
 
 - Closing a project hides it and retains its sessions. Closing a terminal ends it.
-- Project/checkout changes reuse sessions; new terminals use the selected checkout.
+- Project/checkout changes reuse sessions; new terminals start in the opened project.
+- Worktree selection is a review choice: Project stays rooted at the opened project
+  and maps each repository folder to its selected checkout; Commit and previews
+  follow it. Only services of the selected repositories switch.
+- Agents start, switch and inspect servers only through the workflow in
+  `herdr-run --help` (register once under the opened project, `up NAME`,
+  `worktree create BRANCH --repo PATH`, `switch BRANCH|main`). One environment per
+  repository: worktrees link the primary's ignored `.env*`/`.venv`/`node_modules`.
+  `switch` and Worktrees selection stay in sync in both directions.
 - The editor autosaves with compare-before-write checks and recovery drafts.
 - File clicks browse diffs; checkboxes/Space stage. Commit uses staged changes.
 - Git operations retain their captured repository/checkout targets.

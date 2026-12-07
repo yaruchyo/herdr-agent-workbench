@@ -18,81 +18,73 @@ are placeholders, not paths to create automatically.
 
 | Command | Effect |
 | --- | --- |
-| `herdr-run status` | Observe all known stacks and current service health |
+| `herdr-run status` | Every registered server: state, URL, branch and checkout folder |
 | `herdr-run status --json` | Machine-readable status; details can include secrets |
 | `herdr-run show --project /work/app` | Read the local registration, not runtime state |
-| `herdr-run register ... -- COMMAND ARG...` | Merge a named definition into the local registration; no launch |
-| `herdr-run map-workspace NAME --project ROOT --checkout REPO=PATH ...` | Save a complete preview mapping locally; no launch or Git changes |
-| `herdr-run prepare /work/features/a --project /work/app` | Validate/prepare a workspace without switching preview |
-| `herdr-run up /work/features/a --project /work/app` | Prepare and activate that workspace |
-| `herdr-run restart --project /work/app` | Restart the active or last-good workspace using the current registration |
-| `herdr-run restart api --project /work/app` | Force the named service through the same activation path |
-| `herdr-run logs api --project /work/app --lines 40` | Read the service terminal's recent output |
-| `herdr-run down --project /work/app` | Stop the stack and disable automatic follow until explicitly started |
+| `herdr-run register NAME ... -- COMMAND ARG...` | Merge a named definition into the local registration; no launch |
+| `herdr-run unregister NAME --project /work/app` | Stop and remove a definition |
+| `herdr-run up [NAME ...]` | Start servers (default: all of the current project) on their selected checkout |
+| `herdr-run down [NAME ...]` | Stop servers; a stopped server stays stopped when the selection changes |
+| `herdr-run restart NAME` | Restart one server (starts it when stopped) |
+| `herdr-run logs NAME --lines 40` | Read the server terminal's recent output |
+| `herdr-run switch BRANCH` / `switch main` | Select a feature for every repository that has it; running servers of those repositories restart; Herdr's Worktrees, Project and Commit follow |
+| `herdr-run worktree create BRANCH --repo PATH` | Create the branch and its worktree together, linked to the shared environment |
+| `herdr-run worktree list` / `link [PATH]` / `remove BRANCH [--discard]` | Inspect, repair links, clean up |
 
-Do not use older proposed commands such as `herdr services`, `hsvc`,
-`herdr-run Backend -- ...`, `ls`, `rm`, or `--restart`. They are not the current
-CLI. There is no dedicated per-service unregister command in this version.
-To remove a definition, import the intended complete list with `--replace`;
-registration alone leaves existing processes alone until activation/down.
+Commands work from anywhere inside the project, including inside a worktree.
+Server names resolve in the current project first, then across registrations.
 
 ## Project and checkout identity
 
-`--project` is the canonical root grouping the services. `--repo` is a service
-directory relative to that root, such as `backend`, `frontend`, or `.`.
-Register once against the canonical root rather than once under every feature.
+`--project` is the folder opened in Herdr. Register **every** server of that
+project under it, including servers in nested repositories:
+`--repo 00_extended_apps/contact_form_crm`. Register once, never per feature.
 
-`up`/`prepare` normally infer a workspace root from component directories above
-the working folder. Use an explicit folder when starting inside nested packages.
-For single-repository `--repo .`, invoke from the actual checkout root; the
-current ancestor heuristic does not correct an arbitrary subdirectory to Git's
-top-level directory.
+The runner identifies a server's repository by Git identity (its common `.git`
+directory), not by folder names. For each repository, one checkout is selected:
+the primary or a feature worktree. The server's command runs in the matching
+service folder of the selected checkout. Selecting a feature for one repository
+never moves servers of other repositories.
 
-Herdr supplies exact members when selecting worktrees. For an external grouped
-layout or uncertain discovery, specify them explicitly:
+Each repository has **one environment**: the primary checkout's ignored `.env*`,
+`.venv`, `node_modules` (at the repository root and in each registered service
+folder) and the registered `--output` paths. Worktrees symlink to them, so:
 
-```sh
-herdr-run up --project /work/app --workspace feature-a \
-  --checkout backend=/work/features/a/backend \
-  --checkout frontend=/work/features/a/frontend
-```
+- configuration is read from the primary in every worktree;
+- packages installed from any worktree are visible to all worktrees and main;
+- removing a package removes it everywhere;
+- a worktree that needs its own `.env` replaces the symlink with a real file.
 
-Every registered repo must map to a member. Do not silently fill a missing
-feature component with the primary checkout. An unchanged baseline component
-is acceptable when explicitly selected and recorded. Existing agent sessions
-stay where they were launched.
-
-For a frontend-only worktree that intentionally reuses the main API, save the
-complete mapping once using the workspace name displayed in Herdr:
+Local data outside Git (SQLite databases, uploads) is shared the same way when
+registered with `--share PATH` (repeatable, relative to the service folder):
 
 ```sh
-herdr-run map-workspace feature-a --project /work/app \
-  --checkout backend=/work/app/backend \
-  --checkout frontend=/work/app/.worktrees/feature-a/frontend
+herdr-run register crm ... --share data/crm.db -- .venv/bin/python app.py
 ```
 
-The registration's `workspaces` map supplies the explicitly recorded missing
-components when Herdr selects that workspace. Any supplied service checkout must
-match the saved mapping; a same-named workspace in a different location is rejected.
-Re-run the command to replace a mapping after moving a checkout. New/unmapped
-workspaces still require complete service mappings. Missing mapped directories fail
-before stopping servers. Normal service re-registration preserves these mappings.
-`herdr-run up --project /work/app --workspace feature-a` activates a saved mapping;
-`prepare` with the same flags verifies it without switching the running preview.
+SQLite follows the link and keeps its `-wal`/`-shm` files next to the real
+database, so every worktree sees the same rows. A worktree that already has its
+own copy is never overwritten: herdr-run warns "separate copies block the
+shared …"; move the copy away and run `herdr-run worktree link`. Keep database
+files ignored *and untracked* (`git rm --cached` files committed before the
+ignore rule; a `.gitignore` entry does not untrack them).
+
+Links are added when a worktree is created, selected in Herdr, switched to or
+started, and by `herdr-run worktree link`. Existing files are never replaced.
 
 ## Python example
 
 Assume `/work/app/backend` is already runnable with its own `.venv` and `/health`
-endpoint. Register its normal command and a shared configuration source:
+endpoint. Register its normal command with paths relative to the service folder;
+they resolve through the shared links in every worktree:
 
 ```sh
 herdr-run register api --project /work/app --repo backend \
   --label 'Application API' --port 8000 \
   --health http://localhost:8000/health \
-  --env-file '{project}/backend/.env' \
+  --env-file .env \
   --login-env Email=DEV_EMAIL --secret-env Password=DEV_PASSWORD \
-  -- .venv/bin/python -m uvicorn main:app --port 8000 --reload \
-     --env-file '{project}/backend/.env'
+  -- .venv/bin/python -m uvicorn main:app --port 8000 --reload --env-file .env
 ```
 
 The first `--env-file` belongs to **herdr-run**; the second belongs to **Uvicorn**.
@@ -118,10 +110,11 @@ against the project's declarations, and inspect the resolved application module
 location separately. `uv pip check` detects inconsistent installed packages;
 it does not prove every requirement in a new manifest was installed.
 
-An existing absolute interpreter path can be used from another worktree if its
-dependencies are compatible. Verify import origins: editable installs, `PYTHONPATH`
-and generated packages can point back to the primary checkout. Do not assume a
-successful import means the correct feature was loaded.
+Verify import origins: an editable install (`pip install -e .`) in the shared
+`.venv` points at one checkout. Run the app as a script/module from its folder
+(`python app.py`, `python -m uvicorn main:app`) so the selected checkout's code
+wins, and assert it in `--check`, e.g.
+`.venv/bin/python -c "import app, pathlib; assert pathlib.Path(app.__file__).resolve().is_relative_to(pathlib.Path.cwd().resolve())"`.
 
 ## Node and Vite examples
 
@@ -175,6 +168,7 @@ are not a way to add capabilities: use the supported fields below.
 | `inputs` | repeated `--input` | Files whose bytes affect the preparation fingerprint |
 | `outputs` | repeated `--output` | Paths that must exist after preparation |
 | `requires` | repeated `--require` | Required paths checked before preparation |
+| `shared` | repeated `--share` | Local data (e.g. `data/crm.db`) linked from the primary into every worktree |
 | `env_file` | `--env-file` | Metadata/config source; not automatic app injection |
 | `env` | repeated `--env KEY=VALUE` | Explicit non-secret process overrides |
 | `details` | `--login-env Label=KEY`, `--secret-env Label=KEY` | Display values read from configuration |
@@ -229,14 +223,18 @@ bytes. It does not automatically detect every tool binary/version change at the
 same path or every manual package mutation. Declare tool-version files as inputs
 and validate after changing toolchains.
 
-Receipts are keyed by project/service/checkout under the runner's `prepared/`
-directory. A receipt is evidence of prior successful setup, not a dependency
+Receipts are keyed by project/service and the resolved environment (output
+paths) under the runner's `prepared/` directory, so worktrees sharing one
+environment verify it once; a feature with different dependency inputs is
+checked and, when needed, prepared into that same shared environment. A receipt is evidence of prior successful setup, not a dependency
 lockfile. Setup checks currently have a 60-second limit, preparation 900 seconds;
 the UI operation timeout is 600 seconds. Run lengthy first-time setup explicitly
 from the terminal rather than relying on a panel request to wait indefinitely.
 
-The overlap guard checks known active source directories and declared output
-paths. It cannot discover every external shared environment or another agent's
+The overlap guard refuses to modify an environment used by a running server that
+keeps running; the server being (re)started and servers moving to another
+checkout restart afterwards and are allowed. It checks recorded active folders
+and declared output paths. It cannot discover every external shared environment or another agent's
 package mutation. Declare outputs accurately; coordinate shared installations.
 Preparation receives the tool PATH, not the service's registered `env` overrides;
 put setup-only requirements explicitly in its command or project script.
@@ -263,14 +261,15 @@ extracted from logs or published through a metadata-update protocol.
 
 | Symptom | Inspect and act |
 | --- | --- |
-| CLI cannot find registration | Verify canonical root; use `--project`; do not register each feature as a new project |
+| CLI cannot find registration | Verify the project root opened in Herdr; use `--project`; do not register each feature or nested repository as its own project |
 | Missing `.venv/bin/python` | Verify target outputs and recorded setup; use existing environment only after import-origin checks |
 | Missing npm/node from a GUI launch | Run up once from a correctly configured terminal; saved toolchain PATH is then available to Herdr |
 | npx waits at an install prompt | Use installed project script; prepare dependencies explicitly |
 | Port belongs to another process | Inspect owner before stopping anything; do not kill unrelated servers or silently move ports |
 | Uvicorn process lives but app failed | Read logs and use application HTTP health, not just parent-process liveness |
-| Shared-env update is rejected | Stop the owning preview deliberately or prepare a separate environment |
-| Selected workspace differs from preview | Read transition error/actual cwd; repair destination, then retry |
+| Shared-env update is rejected | Another running server uses that environment; stop it deliberately, then retry |
+| `.env`/`.venv` missing in a worktree | `herdr-run worktree link PATH`; the primary must have them and Git must ignore them |
+| Server runs an unexpected checkout | `herdr-run status` shows branch/folder per server; `herdr-run switch BRANCH` or `switch main` |
 | Failed rollback | Inspect actual processes and health; do not report the old preview as restored |
 | Healthy server on a hidden high port | Managed registrations support valid ports; unmanaged discovery hides 49152–65535 |
 

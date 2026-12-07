@@ -65,18 +65,41 @@ Herdr's app home.
   metadata and optional dependency validation/preparation. Registrations live
   locally outside the project; no application edits or Herdr recipe are required.
   A JSON import is optional and uses the same registration schema.
-  Agents edit separate worktrees; one preview runs at a time. Selecting another
-  checkout validates/prepares it while the current stack stays available, then
-  launches changed services together and checks HTTP health and process ownership.
+  Agents edit separate worktrees. Selecting a worktree switches only the running
+  services whose Git repository it contains (nested registrations included);
+  services of other repositories keep their current checkout and process, and a
+  stopped stack stays stopped. The switch validates/prepares while the current
+  stack stays available, then launches changed services together and checks HTTP
+  health and process ownership. Re-selecting what already runs restarts nothing.
   Preparation receipts also stay outside the repository. An explicit check can
   adopt existing dependencies without reinstall; changed inputs run the recorded
   package-manager command. Shared live environments are never modified by preflight.
   A failed switch attempts recovery. Services shows actual checkout, credentials
-  (masked), logs, Restart and stack Start/Stop/Retry. Application startup costs
+  (masked), logs, and per-server Start/Stop/Restart. Application startup costs
   remain application costs; this runner does not patch them away.
-  For a partial workspace, `herdr-run map-workspace NAME --project ROOT
-  --checkout REPO=ABSOLUTE_PATH ...` records every service's checkout explicitly.
-  This lets a frontend feature reuse the primary APIs on later Worktrees selections.
+- Agents follow one workflow from `herdr-run --help`: register each server once
+  under the opened project (nested repositories included), `herdr-run up NAME`,
+  `herdr-run worktree create BRANCH --repo PATH`, `herdr-run switch BRANCH` /
+  `switch main`. A command-line switch also selects the worktree in Herdr, so
+  Worktrees, Project and Commit always match what the servers run.
+- Feature worktrees: `herdr-run worktree create NAME [--repo PATH ...]` (or the
+  Branches panel) creates branch NAME and its checkout together at
+  `PROJECT/.worktrees/NAME/<repo path>`. Ignored local files of the primary
+  checkout (`.env`, `.env.*`, `.venv`, `node_modules`, plus `--link PATH`) are
+  symlinked into it, so a feature's servers read the primary configuration and
+  packages installed from a feature land in the one shared environment. Replace
+  a feature's `.env` symlink with a file to give it its own configuration.
+  Worktrees made elsewhere (older ones, agents, plain `git worktree add`) get the
+  same links when selected in Worktrees or started by herdr-run, or explicitly
+  with `herdr-run worktree link [PATH]`; existing files are never replaced.
+  `herdr-run worktree list` and `remove NAME [--discard]` complete the cycle;
+  remove deletes the worktree and local branch, never the remote branch.
+- Selecting a worktree changes what Project, Commit and previews show. The
+  Project tree stays rooted at the opened project: folders of the selected
+  feature's repositories show the feature's files, all others stay on primary,
+  and `.worktrees/` is hidden. Each feature keeps its own editor tabs. New
+  terminals start in the opened project; right-click a worktree for **New
+  Terminal Here** to start an agent inside it.
 - Drag the divider to resize the editor and terminal regions.
 
 The Project editor saves local edits automatically. Markdown files support source,
@@ -115,7 +138,7 @@ is tested on macOS; this does not add Windows installation support.
 | Shortcut | Action |
 | --- | --- |
 | F2 / Shift-F2 in a terminal | Pass through to the program; OpenCode cycles recent models forward / backward |
-| Cmd-T | New terminal in the selected checkout |
+| Cmd-T | New terminal in the opened project |
 | Ctrl-Tab / Ctrl-Shift-Tab | Next / previous terminal; file tab when the editor has focus |
 | Cmd-1…9 | Select project terminal |
 | Ctrl-1…5 | Select project |
@@ -228,7 +251,15 @@ the one saved when `herdr-run` last ran from a terminal (Herdr's own is minimal)
 without checkout-specific entries. `ui/workspaces.js:selectWorkspace` captures
 the selected checkout set in `agent-workbench.preview-requests` and runs
 `workbench-agents.follow-worktree`; the always-present rail passes each new
-request to `herdr-run up --if-running --generation ...`. Transition state
+request to `herdr-run follow --generation ... --checkout GIT_COMMON_DIR=CHECKOUT`.
+`follow` matches services to the selection by repository identity across all
+registrations and keeps every other service on its current checkout.
+`herdr-run switch` builds the same members from Git, then writes
+`selection.json` and runs `workbench-nav.sync-selection`, which selects the
+feature in Herdr. `previews.py` owns per-server start/stop and the per-service
+`selected` checkout; `stack.py` performs the transitions.
+`herdr_services/worktree.py` implements `herdr-run worktree` on top of the
+Branches/Worktrees helpers (`create_workspace.py`, `delete_worktree.py`). Transition state
 includes preparation, shutdown and readiness timings. `prepared/` holds local
 receipts keyed by project/service/checkout and dependency inputs; no stamps are
 written into project folders. A warm switch does not install packages.

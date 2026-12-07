@@ -9,9 +9,9 @@ import { basename, tabLocations, buildProjects, reviewFor, terminalLabel, parseW
 import { TabDrag, tabSlots, RailDrag, railItems, RAIL_METRICS, railHeight, railTopPadding } from "./tab-drag.js";
 import { tabMotion } from "./tab-motion.js";
 import { RepositoryDiscovery } from "./repository-discovery.js";
-import { workspaceLocation } from "./workspaces.js";
 import { WindowControls } from "./window-controls.js";
 import { mapConcurrent } from "./tasks.js";
+import { selectBranch } from "./workspaces.js";
 
 const KEY = "agent-workbench.";
 const get = name => shared(KEY + name);
@@ -328,10 +328,10 @@ export default class Navigation extends View {
   newTerminal(launch=null) {
     const project=visibleProject();if(!project)return;
     put("project-opening",null);
-    const roots=get("workspace-launch-roots")||{},saved=roots[project.id],current=get("review");
-    const review=launch||workspaceLocation()||(saved?.cwd?saved:current?.project===project.id&&current.cwd?current:{cwd:project.root,on:project.on||null});
+    // Worktree selection only changes what is reviewed; terminals start in the
+    // opened project unless a caller (e.g. a worktree's "New terminal here") asks.
+    const review=launch||{cwd:project.root,on:project.on||null};
     if(!review.cwd)return;
-    if(saved&&!saved.cwd)put("workspace-launch-roots",{...roots,[project.id]:{cwd:review.cwd,on:review.on||null}});
     const own=project.tabs.find(t=>t.root===review.cwd)||project.tabs[0];
     const id=(get("terminal-creation-sequence")||0)+1;
     put("terminal-creation-sequence",id);
@@ -344,14 +344,14 @@ export default class Navigation extends View {
   }
 
   // Agents panel +: select that project first so the dock shows the new terminal.
-  newTerminalIn(projectId) {
+  newTerminalIn(projectId,launch=null) {
     const project=(get("projects")||[]).find(p=>p.id===projectId);
     if(!project)return;
     if(project.id!==get("project")){
       if(get("git-busy"))return;
       this.chooseProject(project);
     }
-    if(visibleProject()?.id===project.id)this.newTerminal();
+    if(visibleProject()?.id===project.id)this.newTerminal(launch);
   }
 
   launchTerminals(cx) {
@@ -626,6 +626,25 @@ export default class Navigation extends View {
     cx.notify();
   }
 
+  // `herdr-run switch BRANCH` already switched the servers; select the same
+  // feature so Worktrees, Project and Commit follow. A just-created worktree may
+  // need one discovery pass first, so retry briefly; a newer request wins.
+  syncSelection(cx) {
+    cx.spawn(async cx=>{
+      try {
+        const result=await exec("python3",["-B",appHome()+"/mods/workbench-agents/herdr_run.py","selection"],{timeout:15000});
+        const request=JSON.parse(result.stdout||"{}");
+        if(!request.project||!request.branch||request.at<=(this.selectionAt||0))return;
+        this.selectionAt=request.at;
+        put("repositories-refresh",(get("repositories-refresh")||0)+1);this.repositories.refresh(cx);
+        for(let attempt=0;attempt<20&&this.selectionAt===request.at;attempt++){
+          if(selectBranch(request.project,request.branch,request.removed||[])){cx.notify();return;}
+          await cx.sleep(500);
+        }
+      } catch {}
+    });
+  }
+
   command(command,cx) {
     const id=command.split(".").pop();
     if(id==="git" || id==="files") this.mode(id);
@@ -640,9 +659,14 @@ export default class Navigation extends View {
     else if(id==="reopen-project")this.reopenProject((get("closed-projects")||[]).at(-1));
     else if(id==="open-project")this.addProject(cx);
     else if(id==="new") this.newTerminal();
-    else if(id==="new-in-project") { const projectId=get("new-terminal-request");put("new-terminal-request",null);this.newTerminalIn(projectId); }
+    else if(id==="new-in-project") {
+      // A project id, or {project,cwd,on} from a worktree's "New Terminal Here".
+      const request=get("new-terminal-request");put("new-terminal-request",null);
+      if(request?.cwd)this.newTerminalIn(request.project,{cwd:request.cwd,on:request.on||null});else this.newTerminalIn(request);
+    }
     else if(id==="create-terminal") this.launchTerminals(cx);
     else if(id==="refresh-repositories") {put("repositories-refresh",(get("repositories-refresh")||0)+1);this.repositories.refresh(cx);}
+    else if(id==="sync-selection") this.syncSelection(cx);
     else if(id==="worktrees" || id==="branches") this.dock(id);
     else if(id==="terminals") this.dock("terminals");
     else if(id==="hide-dock")this.hideDock();
@@ -935,7 +959,7 @@ export default class Navigation extends View {
       return v_flex().id("terminal-tabs-panel").size_full().min_w(0).px(CHROME.panelInset).justify_center().rounded(RADIUS.panel).bg(t.background)
         .child(tabBar("terminal-tabs-header",t).relative().top(CHROME.terminalTabOffsetY)
         .child(this.tabStrip(ready?this.liveTerminalTabs(project,sp):[],(item,preview,measure)=>this.terminalTab(item,project,sp,ps,preview,measure),
-          this.button("terminal-new",icon("add"),`New terminal in ${review?.branch||"selected worktree"}`,()=>this.newTerminal()).h(TABS.height)))
+          this.button("terminal-new",icon("add"),`New terminal in ${project?.name||"project"}`,()=>this.newTerminal()).h(TABS.height)))
         .child(this.button("terminal-split",icon("diff"),"Split Right",()=>run("pane.split",{direction:"right"})))
         .child(this.button("terminal-hide",icon("hide"),"Hide Terminal",()=>this.hideDock())));
     }
@@ -944,7 +968,7 @@ export default class Navigation extends View {
       const welcome=this.role==="welcome";
       return v_flex().size_full().gap(14).items_center().justify_center().rounded(RADIUS.panel).bg(t.background).text_color(t.foreground)
         .child(div().text_size(20).font_semibold().child(welcome?"Open a Project":"No terminal selected"))
-        .child(this.button("empty-open",welcome?"Open Folder…":"New Terminal",welcome?"Open a project":"Start in selected worktree",cx=>welcome?this.addProject(cx):this.newTerminal()))
+        .child(this.button("empty-open",welcome?"Open Folder…":"New Terminal",welcome?"Open a project":"Start in the opened project",cx=>welcome?this.addProject(cx):this.newTerminal()))
         .when(welcome,e=>e.children((get("catalog")||[]).filter(p=>(get("closed-projects")||[]).includes(p.id)).map(p=>
           this.button(`recent-${p.id}`,p.name,p.root,()=>this.reopenProject(p.id)))));
     }

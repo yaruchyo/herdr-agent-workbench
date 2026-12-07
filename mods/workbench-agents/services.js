@@ -19,24 +19,22 @@ export function createServices({exec, helper}) {
     text => { stacks = JSON.parse(text || "[]"); error = null; },
   ).catch(failure => { error = String(failure.message || failure); })
     .finally(() => { loading = null; });
-  // `workspace` is {name, members: [[repo, checkout]]}, captured when it was selected.
-  const target = (root, workspace) => ["--from-herdr", "--project", root, "--workspace", workspace.name, ...checkoutArgs(workspace.members)];
+  // `workspace` is {name, members: [[git common dir, checkout]]}, captured when it was selected.
+  const target = workspace => ["--from-herdr", "--json", "--workspace", workspace.name, ...checkoutArgs(workspace.members)];
+  const outcome = text => { const value = JSON.parse(text || "{}"); return {results:value.results || [], warnings:value.warnings || []}; };
   return {
     scan: () => Promise.all([discovery.scan(), load()]),
     open: url => discovery.open(url),
     rows: state => serviceRows(discovery.processes, stacks, state),
     stacks: () => stacks,
-    up: (root, workspace) => cli(["up", ...target(root, workspace)], SWITCH_MS),
-    // Selecting a worktree moves a running preview there; a stopped one stays stopped.
-    async follow(root, workspace, generation) {
-      await load();
-      if (error) throw Error(error);
-      if (!stacks.some(s => s.project === root && s.desired === "running")) return "The preview is not running";
-      return cli(["up", "--if-running", ...(generation ? ["--generation", String(generation)] : []),
-        ...target(root, workspace)], SWITCH_MS);
-    },
-    down: root => cli(["down", "--project", root]),
-    restart: (root, service) => cli(["restart", service, "--project", root], SWITCH_MS),
+    // Start/stop individual servers (or all of a project) on their selected checkouts.
+    up: (root, name) => cli(["up", ...(name ? [name] : []), "--project", root, "--from-herdr"], SWITCH_MS),
+    // Selecting a worktree switches the running services of its repositories in
+    // every registration; other services and stopped servers are left alone.
+    follow: async (workspace, generation) => outcome(await cli(["follow",
+      ...(generation ? ["--generation", String(generation)] : []), ...target(workspace)], SWITCH_MS)),
+    down: (root, name) => cli(["down", ...(name ? [name] : []), "--project", root, "--from-herdr"], SWITCH_MS),
+    restart: (root, service) => cli(["restart", service, "--project", root, "--from-herdr"], SWITCH_MS),
     get error() { return error || discovery.error; },
   };
 }

@@ -25,10 +25,10 @@ right. Git history and worktrees occupy the same lower dock as terminals.
   Minimum heights are 120/140 px; history rows are 30 px with a truncated preview
   and right-aligned time on the same line. The entire row jumps to its message.
   The Services icon selects the other child of the same outer right-panel stack.
-  A locally registered preview stack (`herdr-run register`) shows
-  what runs, what is selected and the phase, with Start/Stop/Retry; rows expand
-  to checkout, logins (masked passwords), Logs and Restart. Selecting another
-  checkout prepares it and moves a running stack there.
+  Locally registered servers (`herdr-run register`) show state, branch and
+  phase with Stop all; rows expand to checkout, logins (masked passwords),
+  Start/Stop, Logs and Restart. Selecting a worktree moves the running servers
+  of its repositories there; others keep running.
 - The shipped Herdr status bar sits at the bottom.
 
 The theme uses charcoal `canvas` (#24262a), dark content (#191a1c), muted labels,

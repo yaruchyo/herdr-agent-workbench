@@ -1,6 +1,6 @@
 ---
 name: herdr-run
-description: Set up, run, diagnose, and optimize development servers and worktree previews through herdr-run and Herdr Services. Use when registering a project's frontend or APIs, reusing Python/Node environments, showing development login details, switching feature workspaces with parallel agents, investigating slow startup or high idle CPU, or modifying the herdr-run integration. Covers minimal project changes, measured optimization, readiness and recovery; also use when the user calls the command “herder run.”
+description: Register, start, switch, diagnose, and optimize development servers and feature worktrees through herdr-run and Herdr Services. Use when registering a project's frontend or APIs, reusing Python/Node environments, showing development login details, switching feature workspaces with parallel agents, investigating slow startup or high idle CPU, or modifying the herdr-run integration. Covers minimal project changes, measured optimization, readiness and recovery; also use when the user calls the command “herder run.”
 ---
 
 # Reliable, efficient Herdr previews
@@ -20,8 +20,8 @@ code serving through healthy processes, with its working edits preserved.
    herdr-run status
    ```
 
-3. Identify the canonical project root, the requested physical checkout, and
-   which workspace currently owns the preview. Use absolute paths when uncertain.
+3. Identify the project root (the folder opened in Herdr), the server's
+   repository path inside it, and what `herdr-run status` says is running.
 4. Choose the reference that fits the task:
 
    | Task | Read |
@@ -32,70 +32,92 @@ code serving through healthy processes, with its working edits preserved.
 
 ## Operating model
 
-- Each independent feature agent works in its own checkout. A feature workspace
-  may group worktrees from several repositories.
-- Worktrees selection changes the Project/Commit review target and requests a
-  preview switch. It does not move existing agents or their uncommitted changes.
-- One preview stack per registered project runs at a time. Distinct projects
-  still need nonconflicting ports.
-- `herdr-run` owns registration, preparation, activation and health. `hc` owns
-  persistent terminals and process lifetime. The Services panel presents results.
-- Registering a service does not start it. `up` activates the whole registered
-  stack; a background agent should not take over another workspace's preview
-  merely to check its own changes.
-- Partial workspaces can use `herdr-run map-workspace` to explicitly record every
-  service checkout, including approved primary dependencies. The runner fills only
-  saved mappings and rejects same-named workspaces with conflicting checkout paths.
-- Project files are optional. Registrations, preparation receipts and launch
-  state normally live in `~/.local/state/herdr-run/`.
+- **Project:** the folder opened in Herdr. Every server of the project is
+  registered under it, including servers inside nested repositories.
+- **One environment per repository:** the primary checkout's `.env*`, `.venv`,
+  `node_modules`, registered outputs and registered `--share` data (local
+  databases such as `data/crm.db`). Every worktree symlinks to them.
+  Packages installed from any worktree are available to all worktrees and main;
+  a removed package is missing everywhere.
+- **Feature = branch.** `herdr-run worktree create BRANCH --repo PATH` creates the
+  branch and its worktree at `PROJECT/.worktrees/BRANCH/<repo path>` together.
+- **Selection:** per repository, primary or one feature worktree. Herdr's
+  Worktrees panel and `herdr-run switch` change the same selection: running
+  servers of those repositories restart on it, all other servers keep running,
+  stopped servers stay stopped, and Herdr's Project tree and Commit follow.
+- `herdr-run` owns registration, preparation, activation and health; `hc` owns
+  terminals and process lifetime; the Services panel presents and controls them.
+- Registrations, receipts and launch state live in `~/.local/state/herdr-run/`;
+  no project files are required.
 
-## Setup workflow
+## The workflow (the one reliable way)
+
+Run commands from anywhere inside the project.
+
+1. **Check:** `herdr-run status`. Reuse a registered/running server; never start
+   another process on a registered port.
+2. **Register once** (skip when already registered):
+
+   ```sh
+   herdr-run register NAME --project PROJECT --repo REPO_PATH --port PORT \
+     --health http://localhost:PORT/HEALTH --env-file .env \
+     --check 'QUICK_DEPENDENCY_AND_IMPORT_CHECK' \
+     --prepare 'INSTALL_INTO_SHARED_ENV' --input MANIFEST --output .venv \
+     -- .venv/bin/python app.py
+   ```
+
+   Paths are relative to the service folder of the selected checkout, so the same
+   command works in the primary and every worktree. While registering, find
+   local data the app keeps outside Git (its config's database path, ignored
+   files such as `data/*.db`, uploads) and add `--share PATH` for each.
+3. **Start:** `herdr-run up NAME`. It verifies/prepares dependencies, starts the
+   server and waits for health. Read `herdr-run logs NAME` on failure.
+4. **Feature work:** `herdr-run worktree create BRANCH --repo REPO_PATH`; work only
+   inside the printed checkout.
+5. **Preview the feature:** `herdr-run switch BRANCH`. Back: `herdr-run switch main`.
+6. **New dependency:** from the worktree, install into the shared environment with
+   the project's package manager (e.g. `uv pip install --python .venv/bin/python
+   PKG`), declare it in the manifest, then `herdr-run restart NAME`.
+7. **Shared data rules:** `--share` data is the user's real data. Tests use a
+   temporary database. Schema changes apply to every worktree immediately; keep
+   them compatible with main. For a risky experiment, replace the link with a copy
+   in that worktree and tell the user. Never commit database files. If a command
+   warns "separate copies block the shared …", move that copy away and run
+   `herdr-run worktree link`.
+8. **Finish:** commit/push/merge only when asked; then
+   `herdr-run worktree remove BRANCH` (add `--discard` only when told to drop work).
+
+## Setup details
 
 ### 1. Discover before changing
 
 Inspect existing start scripts, interpreter versions, manifests/lockfiles,
 installed environments, config loading, health endpoints and listener ownership.
-For multiple repositories, write down the exact component → checkout mapping.
-Include source dependencies such as a sibling template directory, even when
-they do not run a server.
-
-Reuse an existing registration with `herdr-run show --project /absolute/root`.
-The command can contain sensitive local metadata; do not paste its full output
-into shared documentation or reports.
+Reuse an existing registration (`herdr-run show --project ROOT`; it can contain
+local secrets, so do not paste it into shared documents).
 
 ### 2. Choose the smallest preparation
 
-- Already prepared: validate and reuse. Do not reinstall because a new agent or
-  terminal opened.
-- Missing dependency: use the existing package manager and declared requirements.
-- Conflicting feature requirements: use a separate environment instead of
-  upgrading/downgrading a shared live environment.
-- Missing repeatable setup: record a command locally first. Add a project script
-  only when it is genuinely useful to the project and the task authorizes it.
+- Already prepared: validate and reuse. Do not reinstall because a new agent,
+  terminal or worktree appeared.
+- Missing dependency: use the existing package manager and declared requirements,
+  installing into the repository's shared environment.
+- Missing repeatable setup: record a `--prepare` command locally first. Add a
+  project script only when genuinely useful and authorized.
 
 Register a bounded `--check`, relevant `--input` files, and concrete `--output`
-paths. A check must validate enough to justify adopting an existing installation;
-an import alone or `pip check` alone does not prove all declared dependencies match.
-Record `--prepare` if the runner should repair missing/changed dependencies.
-See the reference for the exact receipt behavior and shared-environment limits.
+paths. A check must validate enough to justify adopting an existing installation
+(an import alone or `pip check` alone does not prove declared dependencies match)
+and must assert the app's code is imported from the current checkout.
 
-### 3. Register and verify
+### 3. Verify
 
-Use one stable service ID and the canonical project root. Capture the full
-command, expected port, health URL, config source and optional login-key names.
-After changing an existing registration, supply its complete definition: omitted
-fields of that service reset to defaults.
-
-Use `prepare` to set up an inactive feature. Use `up` when the user wants its
-preview activated. Verify:
-
-- required services answer their configured health checks;
-- each process runs from its intended checkout;
+- required servers answer their health checks (`herdr-run status`);
+- each process runs from the intended checkout (status shows branch and folder);
 - Python imports/frontend assets come from that checkout, not an editable
-  installation or dependency link to another feature;
-- frontend requests reach the matching APIs;
-- no duplicate server was created;
-- credentials displayed belong to the actual preview configuration.
+  installation pointing at another checkout;
+- frontend requests reach the matching APIs; no duplicate server was created;
+- credentials displayed belong to the actual configuration.
 
 The runner's ready state is useful evidence, not proof of a complete browser
 workflow. Exercise the requested feature in the browser when that is the task.

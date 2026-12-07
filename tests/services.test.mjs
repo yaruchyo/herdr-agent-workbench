@@ -132,22 +132,25 @@ function cliExec(stacks, extra = []) {
 
 test('the factory reads herdr-run status and sends every stack action through it', async () => {
   const {exec, calls} = cliExec([stack([['api', 8000, 'ready', '/work/app/api']])],
-    [{code:0,stdout:'ok'}, {code:0,stdout:JSON.stringify([stack([])])}, {code:0,stdout:'ok'}, {code:0}, {code:0},
-      {code:0,stdout:JSON.stringify([stack([])])}, {code:1, stderr:'herdr-run: feature has no checkout for web'}]);
+    [{code:0, stdout:'ok'},
+      {code:0, stdout:JSON.stringify({results:[{project:'/work/app', services:['api'], outcome:'unchanged'}]})},
+      {code:0}, {code:0}, {code:1, stderr:'herdr-run: No registered server named \'nope\''}]);
   const services = createServices({exec, helper:'/home/herdr_run.py'});
   await services.scan();
   assert.deepEqual(calls[0].args, ['-B', '/home/herdr_run.py', 'status', '--json']);
   // The listener on :8000 is the stack's own, so it is not listed twice.
   assert.deepEqual(services.rows(state).map(r => r.label), ['API', 'frontend']);
-  const feature = {name:'feature', members:[['api', '/trees/x/api'], ['web', '/trees/x/web']]};
-  await services.up('/work/app', feature);
-  await services.follow('/work/app', feature);
-  await services.down('/work/app');
+  // Members are [git common dir, checkout]: herdr-run routes them by repository identity.
+  const feature = {name:'feature/x', members:[['/work/app/api/.git', '/trees/x/api'], ['/work/app/web/.git', '/trees/x/web']]};
+  await services.up('/work/app', 'api');
+  assert.deepEqual((await services.follow(feature, 7)).results.map(r => r.outcome), ['unchanged']);
+  await services.down('/work/app', 'api');
   await services.restart('/work/app', 'api');
-  await assert.rejects(services.follow('/work/app', {name:'feature', members:[]}), /^Error: feature has no checkout for web$/);
-  const target = ['--from-herdr', '--project', '/work/app', '--workspace', 'feature', '--checkout', 'api=/trees/x/api', '--checkout', 'web=/trees/x/web'];
-  assert.deepEqual(calls.slice(1, 6).filter(c => c.args[2] !== 'status').map(c => c.args.slice(2)), [['up', ...target], ['up', '--if-running', ...target],
-    ['down', '--project', '/work/app'], ['restart', 'api', '--project', '/work/app']]);
+  await assert.rejects(services.up('/work/app', 'nope'), /^Error: No registered server named 'nope'$/);
+  const target = ['--from-herdr', '--json', '--workspace', 'feature/x', '--checkout', '/work/app/api/.git=/trees/x/api', '--checkout', '/work/app/web/.git=/trees/x/web'];
+  assert.deepEqual(calls.slice(1, 5).map(c => c.args.slice(2)), [['up', 'api', '--project', '/work/app', '--from-herdr'],
+    ['follow', '--generation', '7', ...target], ['down', 'api', '--project', '/work/app', '--from-herdr'],
+    ['restart', 'api', '--project', '/work/app', '--from-herdr']]);
   assert.equal(calls[1].options.timeout, 600000);
 });
 

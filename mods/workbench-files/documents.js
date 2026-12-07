@@ -4,7 +4,9 @@
 export const MAX_BYTES = 1024 * 1024;
 export const isMarkdown = file => /\.(md|markdown)$/i.test(file);
 export const documentKey = (file, on) => JSON.stringify([on || null, file]);
-export const sessionKey = context => JSON.stringify([context?.on || null, context?.space || null, context?.cwd || null]);
+// Each selected feature worktree keeps its own open tabs; primary keeps the plain key.
+export const sessionKey = context => JSON.stringify([context?.on || null, context?.space || null, context?.cwd || null,
+  ...(context?.workspace ? [context.workspace] : [])]);
 export const byteLength = text => {
   let bytes = 0;
   for (const ch of text) { const n = ch.codePointAt(0); bytes += n < 128 ? 1 : n < 2048 ? 2 : n < 65536 ? 3 : 4; }

@@ -1,6 +1,6 @@
 import {div} from 'gpui-kit';
 import {v_flex,h_flex} from 'gpui-base';
-import {readTextFile,appHome,shared,setShared,terminals,panes} from 'herdr';
+import {readTextFile,appHome,shared,setShared,terminals,panes,run} from 'herdr';
 import {runPythonHelper} from './python-helper.js';
 import {holdGitOperation,releaseGitOperation} from './git-operation.js';
 import {RADIUS,WORKSPACE} from './geometry.js';
@@ -39,6 +39,14 @@ export class WorktreeDeletion {
   async call(request,on){
     const source=await readTextFile(appHome()+'/mods/workbench-worktrees/delete_worktree.py');
     return runPythonHelper(['-c',source,JSON.stringify(request)],{on,timeout:600000});
+  }
+  // Explicitly start a terminal (e.g. an agent) inside this worktree.
+  terminalHere(cx){
+    const menu=this.menu;if(!this.valid(menu))return;
+    const row=menu.row,cwd=row.members.every(m=>inside(m.cwd,row.root))?row.root:row.members[0]?.cwd;
+    this.dismiss(cx);if(!cwd)return;
+    put('new-terminal-request',{project:menu.project.id,cwd,on:menu.project.on||null});
+    run('workbench-nav.new-in-project',{});
   }
   begin(){if(get('git-busy'))return false;this.busy=true;this.operation=holdGitOperation('worktree-delete');return true;}
   end(){releaseGitOperation(this.operation);this.operation=null;this.busy=false;}
@@ -84,7 +92,8 @@ export class WorktreeDeletion {
       .text_color(t.foreground).text_size(12).track_focus(this.focus)
       .on_mouse_down('left',(_e,cx)=>cx.stop_propagation()).on_mouse_down_out((_e,cx)=>this.dismiss(cx))
       .on_key_down((e,cx)=>{if(e.key==='escape'){cx.stop_propagation();this.dismiss(cx);}else if(e.key==='enter'&&!menu.confirm){cx.stop_propagation();this.ask(cx);}});
-    if(!menu.confirm)return panel.child(button('delete-worktree-menu','Delete Worktree…',cx=>this.ask(cx),enabled));
+    if(!menu.confirm)return panel.child(button('worktree-terminal-here','New Terminal Here',cx=>this.terminalHere(cx),this.valid(menu)))
+      .child(button('delete-worktree-menu','Delete Worktree…',cx=>this.ask(cx),enabled));
     const dirty=menu.plan?.reduce((n,m)=>n+m.dirty,0)||0;
     return panel.child(div().font_semibold().child('Delete Worktree — '+menu.row.name+'?'))
       .child(div().text_size(11).text_color(t.muted).child('Removes every checkout listed below, including filtered repositories. Branches and their commits stay.'))

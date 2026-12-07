@@ -46,6 +46,7 @@ class Service:
     env: dict = field(default_factory=dict)
     requires: tuple = ()
     details: tuple = ()
+    shared: tuple = ()
 
     @property
     def title(self):
@@ -56,7 +57,6 @@ class Service:
 class Recipe:
     root: Path
     services: tuple = field(default_factory=tuple)
-    workspaces: dict = field(default_factory=dict)
 
     @property
     def path(self):
@@ -91,6 +91,30 @@ def load(root):
     except json.JSONDecodeError as error:
         raise RecipeError(f"{path}: {error}") from None
     return validate(root, data)
+
+
+def registrations():
+    """Every locally registered project, including separately registered nested ones."""
+    for path in sorted((state_root() / "registrations").glob("*.json")):
+        try:
+            data = json.loads(path.read_text())
+            yield validate(Path(data["project"]).resolve(), data)
+        except (OSError, KeyError, json.JSONDecodeError, RecipeError):
+            continue
+
+
+def git_identity(folder):
+    """(checkout top level, shared .git directory) for folder, or None outside Git."""
+    try:
+        result = subprocess.run(["git", "--no-optional-locks", "-C", str(folder), "rev-parse",
+                                 "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
+                                capture_output=True, text=True, timeout=10)
+    except OSError:
+        return None
+    if result.returncode:
+        return None
+    top, common = result.stdout.rstrip("\n").split("\n")
+    return Path(top).resolve(), Path(common).resolve()
 
 
 def validate(root, data):
@@ -129,25 +153,19 @@ def validate(root, data):
             raise RecipeError(f"{where}.timeout must be positive")
         if raw.get("health") and not raw["health"].startswith(("http://", "https://")):
             raise RecipeError(f"{where}.health must be an HTTP URL")
+        shared = _strings(raw.get("shared"), f"{where}.shared")
+        if any(Path(path).is_absolute() or ".." in Path(path).parts for path in shared):
+            raise RecipeError(f"{where}.shared paths must be relative to the service folder")
         services.append(Service(
             name=name, repo=repo.rstrip("/"), start=start, port=port, label=raw.get("label", ""),
             health=raw.get("health", ""), timeout=int(raw.get("timeout", 120)),
             prepare=_strings(raw.get("prepare"), f"{where}.prepare"), inputs=_strings(raw.get("inputs"), f"{where}.inputs"),
             check=_strings(raw.get("check"), f"{where}.check"), outputs=_strings(raw.get("outputs"), f"{where}.outputs"),
             env_file=raw.get("env_file", ""), env=raw.get("env", {}),
-            requires=_strings(raw.get("requires"), f"{where}.requires"), details=tuple(details)))
+            requires=_strings(raw.get("requires"), f"{where}.requires"), details=tuple(details), shared=shared))
     if not services:
         raise RecipeError("Register at least one service")
-    workspaces = data.get('workspaces', {})
-    if not isinstance(workspaces, dict):
-        raise RecipeError('workspaces must map names to checkout mappings')
-    for name, mapping in workspaces.items():
-        if not isinstance(name, str) or not name.strip() or not isinstance(mapping, dict) or not mapping:
-            raise RecipeError('Each workspace needs a name and checkout mappings')
-        if any(not isinstance(repo, str) or not repo or not isinstance(path, str) or not Path(path).is_absolute()
-               for repo, path in mapping.items()):
-            raise RecipeError(f'Workspace {name}: checkouts must map repository names to absolute paths')
-    return Recipe(root=Path(root).resolve(), services=tuple(services), workspaces=workspaces)
+    return Recipe(root=Path(root).resolve(), services=tuple(services))
 
 
 def register(root, services, replace=False):
@@ -164,36 +182,27 @@ def register(root, services, replace=False):
             if not isinstance(service, dict) or "name" not in service:
                 raise RecipeError("Each service needs a name")
             by_name[service["name"]] = service
-        recipe = validate(root, {"services": list(by_name.values()), 'workspaces': current.workspaces if current else {}})
-        atomic_json(path, {"version": 1, "project": str(root), "services": [asdict(s) for s in recipe.services],
-                           'workspaces': recipe.workspaces})
+        recipe = validate(root, {"services": list(by_name.values())})
+        atomic_json(path, {"version": 1, "project": str(root), "services": [asdict(s) for s in recipe.services]})
         return recipe
 
 
-def map_workspace(root, name, mapping):
-    """Remember an explicit complete preview target without creating or moving worktrees."""
+def unregister(root, names):
+    """Remove named services; the registration file goes when none remain."""
     root = Path(root).resolve()
     path = registration_path(root)
-    if not isinstance(name, str) or not name.strip():
-        raise RecipeError('Give the workspace name shown in Herdr')
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(path.with_suffix('.lock'), 'a+') as lock:
+    with open(path.with_suffix(".lock"), "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        recipe = load(root)
-        required = {service.repo for service in recipe.services}
-        if set(mapping) != required:
-            raise RecipeError('Map every registered repository exactly: ' + ', '.join(sorted(required)))
-        resolved = {}
-        for repo, folder in mapping.items():
-            candidate = Path(folder).expanduser()
-            if not candidate.is_absolute() or not candidate.is_dir():
-                raise RecipeError(f'{repo}: checkout must be an existing absolute directory')
-            resolved[repo] = str(candidate.resolve())
-        data = json.loads(path.read_text())
-        data['workspaces'] = {**recipe.workspaces, name: resolved}
-        validate(root, data)
-        atomic_json(path, data)
-    return resolved
+        current = load(root)
+        unknown = set(names) - {s.name for s in current.services}
+        if unknown:
+            raise RecipeError(f"{root} has no service {', '.join(sorted(unknown))}")
+        remaining = [asdict(s) for s in current.services if s.name not in names]
+        if remaining:
+            atomic_json(path, {"version": 1, "project": str(root), "services": remaining})
+        else:
+            path.unlink()
+
 
 
 def atomic_json(path, data):
@@ -225,22 +234,10 @@ def find_root(start):
     raise RecipeError(f"No registered project for {start}. See: herdr-run register --help")
 
 
-def workspace_root(recipe, start):
-    """The folder holding this feature's checkouts: the first one, going up from
-    `start`, that contains any service folder."""
-    start = Path(start).resolve()
-    for folder in (start, *start.parents):
-        if any((folder / service.repo).is_dir() for service in recipe.services):
-            return folder
-        if folder == recipe.root:
-            break
-    raise RecipeError(f"{start} is not inside a workspace of {recipe.root}")
 
-
-def checkouts(recipe, root, overrides=None):
-    """Service name -> checkout folder. Explicit overrides (repo -> path) win."""
-    overrides = overrides or {}
-    return {s.name: str(Path(overrides.get(s.repo) or Path(root) / s.repo).resolve()) for s in recipe.services}
+def checkouts(recipe, root=None):
+    """Service name -> service folder below root (default: the primary project)."""
+    return {s.name: str((Path(root or recipe.root) / s.repo).resolve()) for s in recipe.services}
 
 
 def fingerprint(service, folder, tool_path=""):
@@ -275,6 +272,11 @@ def read_env(folder, files):
 
 def expand(value, project, folder):
     return value.replace("{project}", str(project)).replace("{checkout}", str(folder))
+
+
+def env_path(service, project, folder):
+    """The service's env file; a relative path is relative to its service folder."""
+    return Path(folder) / expand(service.env_file, project, folder)
 
 
 def details(service, folder, project=None):

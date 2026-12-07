@@ -7,29 +7,52 @@ export const allWorkspaces=()=>featureWorkspaces(workspaceProject(),get('reposit
 export const allCheckoutWorkspaces=()=>checkoutWorkspaces(workspaceProject(),get('repositories')?.[get('project')]?.repositories||[],get('feature-workspaces')?.[get('project')]||[]);
 export const activeWorkspace=()=>workspaceSelection(workspaceProject(),get('repositories'),get('feature-workspaces'),get('workspace-selections'),get('git-filters'));
 export const activeWorkspaceKey=()=>workspaceKey(activeWorkspace());
-export function selectWorkspace(id) {
-  if(get('git-busy')||![...allCheckoutWorkspaces(),...allWorkspaces()].some(w=>w.id===id))return false;
-  const project=workspaceProject();
+export function selectWorkspace(id,project=workspaceProject()) {
+  if(get('git-busy')||!project)return false;
+  const repos=get('repositories')?.[project.id]?.repositories||[],registered=get('feature-workspaces')?.[project.id]||[];
+  if(![...checkoutWorkspaces(project,repos,registered),...featureWorkspaces(project,repos,registered)].some(w=>w.id===id))return false;
+  // Review selection only: new terminals keep starting in the opened project.
   setShared('agent-workbench.workspace-selections',{...(get('workspace-selections')||{}),[project.id]:id});
-  const selected=activeWorkspace();
-  setShared('agent-workbench.workspace-launch-roots',{...(get('workspace-launch-roots')||{}),[project.id]:{cwd:selected?.root||project.root,on:project.on||null}});
-  // A running preview stack follows the selected checkout set. Capture the whole
+  // Running services of the selected repositories follow it. Capture the whole
   // set now (repository filters only hide rows); the rail acts on it later.
   const full=workspaceSelection(project,get('repositories'),get('feature-workspaces'),get('workspace-selections'),{});
   const requests=get('preview-requests')||{};
   setShared('agent-workbench.preview-requests',{...requests,[project.id]:{root:project.root,on:project.on||null,
-    at:Math.max(Date.now(),(requests[project.id]?.at||0)+1),workspace:{name:full?.name||'',members:(full?.unavailable?[]:full?.members||[]).map(m=>[m.name,m.cwd])}}});
+    at:Math.max(Date.now(),(requests[project.id]?.at||0)+1),workspace:{name:full?.name||'',members:(full?.unavailable?[]:full?.members||[]).map(m=>[m.repository,m.cwd])}}});
   run('workbench-agents.follow-worktree',{});
   return true;
 }
 
+// `herdr-run switch BRANCH` changed the servers: select the same feature here so
+// Project and Commit follow. `main`/`master`/`primary` select the project checkout.
+export function selectBranch(root,branch,removed=[]) {
+  const clean=p=>(p||'').replace(/\/+$/,'');
+  const project=(get('projects')||[]).find(p=>clean(p.root)===clean(root));
+  if(!project)return false;
+  // After `worktree remove`, only a selection that used a removed checkout falls back.
+  if(removed.length){
+    const current=workspaceSelection(project,get('repositories'),get('feature-workspaces'),get('workspace-selections'),{});
+    if(current&&!current.unavailable&&!current.members.some(m=>removed.includes(clean(m.cwd))))return true;
+  }
+  const rows=checkoutWorkspaces(project,get('repositories')?.[project.id]?.repositories||[],get('feature-workspaces')?.[project.id]||[]);
+  const row=['main','master','primary'].includes(branch)?rows[0]:rows.find(r=>!r.primary&&r.name===branch)||
+    rows.find(r=>!r.primary&&r.members.some(m=>m.branch===branch));
+  return row?selectWorkspace(row.id,project):false;
+}
+
+// The Project tree stays rooted at the opened project. `mounts` map each
+// repository's normal folder to the checkout selected for it (longest wins), so
+// a feature's repositories show its files while the others stay on primary.
+// Repository filters only hide Commit rows; they never redirect the tree.
 export function workspaceLocation() {
   const project=workspaceProject(),inventory=get('repositories'),selections=get('workspace-selections');
   if(!project||!inventory?.[project.id]&&!selections?.[project.id])return null;
-  const selected=workspaceSelection(project,inventory,get('feature-workspaces'),selections,get('git-filters'));
+  const selected=workspaceSelection(project,inventory,get('feature-workspaces'),selections,{});
   if(!selected)return null;
-  return {cwd:selected.unavailable?null:selected.root||selected.members[0]?.cwd||null,
-    on:project.on||null,project:project.id,name:selected.name,workspace:selected.id};
+  const repositories=inventory?.[project.id]?.repositories||[];
+  const mounts=repositories.map(repo=>({logical:repo.root,physical:selected.members.find(m=>m.repository===repo.id)?.cwd||repo.root}));
+  return {cwd:selected.unavailable?null:project.root,on:project.on||null,project:project.id,name:selected.name,
+    workspace:selected.primary?null:selected.id,mounts:mounts.filter(m=>m.physical!==m.logical).length?mounts:[]};
 }
 export function registerWorkspace(project,workspace) {
   const saved=get('feature-workspaces')||{};

@@ -27,7 +27,7 @@ export class FileActions {
     this.owner.editor.cancelDrag(cx, false); this.owner.editor.dismissMenu(cx, false);
     this.name.blur();
     const menu = { context: this.owner.context, relative: path, directory, index: 0,
-      path: path ? `${this.owner.root}/${path}` : this.owner.root, local: !this.owner.on && window()?.platform === 'macos' };
+      path: this.owner.physical(path), local: !this.owner.on && window()?.platform === 'macos' };
     this.menu = menu; this.popup.open(event); this.focus.focus(); cx.notify();
     if (menu.local) cx.spawn(async cx => {
       try { const info = await this.call({action:'info',path:menu.path}); if (this.menu === menu && this.valid(menu)) menu.info = info; }
