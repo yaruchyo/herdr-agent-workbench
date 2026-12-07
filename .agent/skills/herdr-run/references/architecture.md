@@ -133,6 +133,17 @@ listeners last. The view folds blocks in memory (`collapsed`) and shows the port
 inside expanded rows with Copy. A ready server's name (and a one-server group's
 name) opens its URL; the chevron folds.
 
+`services-order.js` applies `agent-workbench.services-order`: one scope per
+displayed project and one per group. Standalone servers have individual
+`service:STACK/NAME` identities. Reordering visible entries retains hidden
+entries' saved slots so stopped services and groups return in place.
+`services-sort.js` renders nested retained `tabMotion` strips using the existing
+vertical `TabDrag` targets; natural measurements include expanded rows and
+groups. The scroll viewport owns pointer/release/Escape handling. Size,
+membership, zoom or visibility changes cancel stale drags. Presentation order
+is saved through `setShared`; registrations and lifecycle do not participate.
+Detected listeners stay after registered entries.
+
 ## Readiness and status
 
 - A terminal must be live and own the expected port through its process ancestry.

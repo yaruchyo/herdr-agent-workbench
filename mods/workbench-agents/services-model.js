@@ -107,8 +107,8 @@ export function serviceRows(processes, stacks, {catalog = [], inventory = {}, cl
 const sameGroup = (a, b) => (a || "").toLowerCase() === (b || "").toLowerCase();
 
 // Projects, each split into blocks: one per registered group (in registration
-// order), the ungrouped servers of each registration (`plain`: drawn as rows
-// without a header), then detected listeners.
+// order), one per ungrouped server (`plain`: a row without a header), then
+// detected listeners. Each plain row can move independently of other rows.
 // Group counts include its stopped members, which have no row of their own.
 export function serviceBlocks(rows, stacks = []) {
   const byStack = new Map(stacks.map(stack => [stack.key, stack])), projects = new Map();
@@ -127,7 +127,7 @@ export function serviceBlocks(rows, stacks = []) {
       block = {name: row.group, group: row.group, total: members.length, running, stopped: members.length - running};
     } else {
       // Ungrouped servers are plain rows directly under their project.
-      id = `stack:${row.stack}`;
+      id = `service:${row.key}`;
       block = {name: null, plain: true};
     }
     if (!project.blocks.has(id)) project.blocks.set(id, {id, stack: row.stack || null, root: row.root || null,

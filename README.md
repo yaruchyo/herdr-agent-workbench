@@ -58,7 +58,7 @@ Herdr's app home.
   above Agents, between Agents and Your messages, or below the messages. The drag
   moves blocks exactly like agent rows and tabs: the Services block follows the
   pointer and Agents/messages glide apart to open its slot (the panel opens if
-  needed). Its icon then leaves the rail; drag the section's header grip to
+  needed). Its icon then leaves the rail; drag the section's header to
   another slot, or onto the rail, where the block shrinks back into the icon.
   Escape or a release elsewhere springs everything back. The position is saved
   (`agent-workbench.services-placement`); `workbench-agents.services-dock-top`,
@@ -97,6 +97,13 @@ Herdr's app home.
   group restarts nothing. Services lists running, starting and failed servers
   only: a stopped server disappears until it starts again. A ready server's
   name opens its URL; the chevron unfolds its details.
+- Reorder Services by dragging the existing title or row area. Servers move
+  within their group; whole groups and standalone servers move within their
+  project. Expanded details travel with the item. This uses the same magnetic
+  targets and springs as agent rows and terminal tabs; Escape or an outside drop
+  cancels. Order is saved across docking and restarts, including positions of
+  temporarily stopped servers. A drag suppresses the click; ordinary clicks
+  still open URLs or unfold details. This changes display order only.
 - Agents follow one workflow from `herdr-run --help`: register each server once
   under the opened project (nested repositories included), with a shared
   `--group` for multi-server apps, `herdr-run up --group APP` (one server: `up NAME`),

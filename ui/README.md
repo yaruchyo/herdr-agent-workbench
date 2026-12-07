@@ -61,6 +61,18 @@ column. On release the cards settle, the layout switches with matching weights,
 then the layer goes away. Services shares the outer sidebar
 stack's width while retaining the Agents split's sizing.
 
+Inside Services, `services-sort.js` reuses the same `TabDrag` and `tabMotion`
+directly on real rows and groups. Nested strips use logical natural heights
+reported by `on_size_change`, including expanded details. Row/title presses use
+the same threshold and post-drag click suppression as Agents; buttons stop their
+own press from starting a drag. `services-order.js` saves project/group orders
+in `agent-workbench.services-order`; invisible stopped entries keep their slots.
+Only one scoped list moves at a time. The viewport supplies scroll-adjusted
+coordinates, release and Escape; stable native IDs retain the settling motion.
+Group headers and managed server rows share `servicesRowHeight` (30),
+`servicesRowPaddingX` (6), `servicesRowGap` (6) and `servicesChevronSize` (12).
+Top-level chevrons and titles align; group members retain their 8 px indentation.
+
 The history header shows only Your messages. The existing companion folder watch
 refreshes it automatically; failed reads/watches retry after four seconds while
 the panel is open. Agent-row drops send captured tab IDs/order to Navigation's

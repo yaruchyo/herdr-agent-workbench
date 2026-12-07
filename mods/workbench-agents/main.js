@@ -7,6 +7,8 @@ import { agents, terminals, panes, spaces, focused, layout, theme, shared, setSh
 import { agentRows, agentTabs, projectGroups, withProjects, closeAction, STATES, findNode } from "./model.js";
 import { createServices } from "./services.js";
 import { stackSummary, serviceBlocks } from "./services-model.js";
+import { SERVICES_ORDER, serviceScope, orderedServiceProjects } from "./services-order.js";
+import { ServicesSort } from "./services-sort.js";
 import { PLACEMENT_KEY, DRAG_KEY, SNAPSHOT_KEY, LINES_KEY, RAIL_ICON, placement, placementCommands, servicesVisible,
   moved, columnBounds, BlockDrag, settleWeights } from "./services-placement.js";
 import { TAB_MOTION } from "./tab-drag.js";
@@ -61,6 +63,11 @@ export default class WorkbenchAgents extends View {
     if (this.role === "services") {
       this.expanded = new Set(); this.revealed = new Set(); this.serviceBusy = null; this.serviceError = null;
       this.collapsed = new Set(); this.copied = null;
+      this.serviceSort = new ServicesSort({
+        read:scope => shared(SERVICES_ORDER)?.[scope],
+        write:(scope, order) => { if (!checking()) setShared(SERVICES_ORDER, {...(shared(SERVICES_ORDER) || {}), [scope]:order}); },
+        visible:() => this.servicesShown(), blocked:() => Boolean(shared(DRAG_KEY) || this.serviceBusy),
+      }, cx);
     }
     if (this.role === "panel") {
       this.menu = null; this.menuFocus = cx.focus_handle(); this.contextMenu = createContextMenu(WORKSPACE.outerInset);
@@ -157,7 +164,7 @@ export default class WorkbenchAgents extends View {
 
   serviceRows() { return this.services.rows(this.serviceState()); }
 
-  serviceBlocks() { return serviceBlocks(this.serviceRows(), this.services.stacks()); }
+  serviceBlocks() { return orderedServiceProjects(serviceBlocks(this.serviceRows(), this.services.stacks()), shared(SERVICES_ORDER) || {}); }
 
   // "Copied" shows until the first refresh at least a second later.
   scan(cx) {
@@ -363,8 +370,7 @@ export default class WorkbenchAgents extends View {
         .when(card.held, e => e.shadow_lg())
         .when(card.icon, e => e.items_center().justify_center().child(servicesIcon().text_color(t.foreground)))
         .when(!card.icon && Boolean(content?.title), e => e.child(h_flex().h(card.id === "services" ? 30 : 34).flex_none().px(8).gap(6).items_center()
-          .when(card.id === "services", e => e.child(div().flex_none().text_size(12).text_color(t.dim).child("⠿"))
-            .child(servicesIcon(14).flex_none().text_color(t.muted)))
+          .when(card.id === "services", e => e.child(servicesIcon(14).flex_none().text_color(t.muted)))
           .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(t.foreground).child(content.title))))
         .when(!card.icon, e => e.child(v_flex().px(6).pt(card.id === "agents" ? 4 : 0).gap(0)
           .children(lines.slice(0, 14).map((line, index) => line.heading
@@ -595,8 +601,8 @@ export default class WorkbenchAgents extends View {
       .children(this.actions.itemsFor(a).map(item => this.menuItem(a, item, t)));
   }
 
-  serviceRow(s) {
-    if (s.managed) return this.managedRow(s);
+  serviceRow(s, onPress = null) {
+    if (s.managed) return this.managedRow(s, onPress);
     const t = theme();
     const secondary = [s.program, s.branch].filter(Boolean).join(" · ");
     return h_flex().id(`service-${s.key}`).h(30).flex_none().px(8).gap(8).items_center().rounded(RADIUS.control)
@@ -620,6 +626,7 @@ export default class WorkbenchAgents extends View {
     return div().id(id).h(22).px(8).flex_none().flex().items_center().rounded(RADIUS.control)
       .text_size(11).text_color(t.muted).cursor_pointer().hover(e => e.bg(t.hover).text_color(t.foreground))
       .when(Boolean(tip), e => e.tooltip(tip))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(label);
   }
 
@@ -644,23 +651,29 @@ export default class WorkbenchAgents extends View {
     const label = div().id(id).min_w(0).flex_shrink(1).truncate().text_size(12).text_color(t.foreground)
       .when(medium, e => e.font_medium())
       .when(Boolean(url), e => e.cursor_pointer().tooltip(`Open ${url}`).hover(e => e.text_color(t.accent).underline())
-        .on_click((_e, cx) => { cx.stop_propagation(); this.openService(url, cx); }))
+        .on_click((_e, cx) => { cx.stop_propagation(); if (!this.serviceSort?.dragged) this.openService(url, cx); }))
       .child(text);
     return h_flex().flex_1().min_w(0).items_center().child(label);
   }
 
   // One application's servers: click folds; a group acts on all its servers.
   // A group of one server opens it from its name, like the server's own row.
-  serviceBlock(b) {
-    if (b.plain) return v_flex().id(`service-block-box-${b.id}`).flex_none().gap(1).pb(4).children(b.members.map(s => this.serviceRow(s)));
+  serviceBlock(b, projectId, onPress = null) {
+    if (b.plain) return v_flex().id(`service-block-box-${b.id}`).flex_none().pb(4)
+      .child(this.serviceRow(b.members[0], onPress));
     const t = theme(), open = !this.collapsed.has(b.id), busy = this.serviceBusy === b.id;
     const single = b.group && b.total === 1 && b.members.length === 1 ? b.members[0].urls?.[0] : null;
     const act = (label, action) => this.smallButton(`${b.id}-${action}`, label,
       cx => this.serviceAction(b.id, () => this.services.group(action, b.root, b.group), cx));
-    const header = h_flex().id(`service-block-${b.id}`).h(28).flex_none().px(6).gap(6).items_center()
+    const header = h_flex().id(`service-block-${b.id}`).h(CHROME.servicesRowHeight).flex_none()
+      .px(CHROME.servicesRowPaddingX).gap(CHROME.servicesRowGap).items_center()
       .rounded(RADIUS.control).cursor_pointer().hover(e => e.bg(t.hover))
-      .on_click((_e, cx) => { open ? this.collapsed.add(b.id) : this.collapsed.delete(b.id); cx.notify(); })
-      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.muted))
+      .when(Boolean(onPress), e => e.on_mouse_down("left", onPress))
+      .on_click((_e, cx) => {
+        if (onPress && this.serviceSort.dragged) return;
+        open ? this.collapsed.add(b.id) : this.collapsed.delete(b.id); cx.notify();
+      })
+      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(CHROME.servicesChevronSize).flex_none().text_color(t.muted))
       .child(this.serviceName(`service-block-name-${b.id}`, b.name, single, true))
       .when(Boolean(b.group), e => e.child(div().flex_none().text_size(10).text_color(t.dim)
         .tooltip(`${b.running} of ${b.total} servers running`).child(`${b.running}/${b.total}`)))
@@ -670,18 +683,30 @@ export default class WorkbenchAgents extends View {
         .when(b.running > 0, e => e.child(act("Restart", "restart")).child(act("Stop", "down"))));
     return v_flex().id(`service-block-box-${b.id}`).flex_none().gap(1).pb(4).child(header)
       .when(open, e => e.child(v_flex().id(`service-block-members-${b.id}`).pl(8).gap(1)
-        .children(b.members.map(s => this.serviceRow(s)))));
+        .when(Boolean(b.group), e => e.child(this.serviceSort.strip(serviceScope(projectId, b.id),
+          b.members.map(row => ({id:row.key, row})), (item, press) => this.serviceRow(item.row, press))))
+        .when(!b.group, e => e.children(b.members.map(s => this.serviceRow(s))))));
+  }
+
+  serviceProjectStrip(project) {
+    return v_flex().flex_none().w_full()
+      .child(this.serviceSort.strip(serviceScope(project.id), project.members.filter(b => b.id !== 'detected'),
+        (block, press) => this.serviceBlock(block, project.id, press)))
+      .children(project.members.filter(b => b.id === 'detected').map(b => this.serviceBlock(b, project.id)));
   }
 
   // herdr-run services: click expands details, including the port to open or copy.
-  managedRow(s) {
+  managedRow(s, onPress = null) {
     const t = theme(), open = this.expanded.has(s.key), busy = this.serviceBusy === s.key;
     const status = SERVICE_STATES[s.state] || SERVICE_STATES.stopped;
     const toggle = cx => { open ? this.expanded.delete(s.key) : this.expanded.add(s.key); cx.notify(); };
-    const header = h_flex().id(`service-${s.key}`).h(30).flex_none().px(8).gap(8).items_center().rounded(RADIUS.control)
+    const header = h_flex().id(`service-${s.key}`).h(CHROME.servicesRowHeight).flex_none()
+      .px(CHROME.servicesRowPaddingX).gap(CHROME.servicesRowGap).items_center().rounded(RADIUS.control)
       .bg(open ? t.selected : t.background).hover(e => e.bg(open ? t.selected : t.hover)).cursor_pointer()
-      .tooltip(`${s.label}\n${s.cwd || ""}`).on_click((_e, cx) => toggle(cx))
-      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(14).flex_none().text_color(t.muted))
+      .tooltip(`${s.label}\n${s.cwd || ""}`)
+      .when(Boolean(onPress), e => e.on_mouse_down("left", onPress))
+      .on_click((_e, cx) => { if (!this.serviceSort?.dragged) toggle(cx); })
+      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(CHROME.servicesChevronSize).flex_none().text_color(t.muted))
       .child(this.serviceName(`service-${s.key}-name`, s.label, s.state === "ready" ? s.urls?.[0] : null))
       .when(Boolean(s.branch), e => e.child(div().max_w(110).flex_none().truncate().text_size(11).text_color(t.dim).child(s.branch)))
       .when(busy || s.state === "starting", e => e.child(div().flex_none().tooltip(busy ? "Working…" : status.label)
@@ -726,13 +751,12 @@ export default class WorkbenchAgents extends View {
               cx => this.serviceAction(s.key, () => this.services.restart(s.root, s.name), cx))))));
   }
 
-  // A docked Services view's header: its grip drags it to another spot or the rail.
+  // Drag the docked Services header to another spot or the rail.
   servicesHeader() {
     const t = theme();
     return h_flex().id(`services-header-${this.spot}`).h(30).flex_none().px(8).gap(6).items_center()
       .cursor_grab().tooltip("Drag to move Services: another spot here, or back to the rail")
       .on_mouse_down("left", (event, cx) => this.pressDocked(event, cx))
-      .child(div().flex_none().text_size(12).text_color(t.dim).child("⠿"))
       .child(servicesIcon(14).flex_none().text_color(t.muted))
       .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(t.foreground).child("Services"));
   }
@@ -744,6 +768,7 @@ export default class WorkbenchAgents extends View {
       .child(v_flex().flex_1().min_h(0).rounded(RADIUS.panel).overflow_hidden().bg(t.background)
         .when(Boolean(header), e => e.child(header))
         .child(v_flex().id(listId).flex_1().min_h(0).px(6).pt(4).pb(8).overflow_y_scrollbar()
+          .when(this.role==='services', e => this.serviceSort.viewportElement(e))
           .when(this.role==='panel',e=>e.track_scroll(this.agentScroll)
             .on_window_mouse_move((event,cx)=>this.updateDrag(event,cx))
             .on_window_mouse_up('left',(event,cx)=>this.finishDrag(event,cx))
@@ -756,7 +781,8 @@ export default class WorkbenchAgents extends View {
               .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.muted).child(group.name))
               .when(Boolean(group.machine), e=>e.child(div().max_w(90).truncate().text_size(10).text_color(t.dim).child(group.machine)))
               .when(Boolean(groupAction && group.project), e=>e.child(groupAction(group))),
-            ...(this.role==='panel'?[this.agentStrip(group,renderRow)]:group.members.map(renderRow)),
+            ...(this.role==='panel'?[this.agentStrip(group,renderRow)]:this.role==='services'
+              ?[this.serviceProjectStrip(group)]:group.members.map(renderRow)),
           ])))
         .when(Boolean(footer), e => e.child(div().px(14).py(6).text_size(11).text_color(t.ansi1).truncate().tooltip(footer).child(footer))));
   }
@@ -861,6 +887,7 @@ export default class WorkbenchAgents extends View {
 
   close() {
     this.drag = null; this.historyRetry?.cancel();
+    this.serviceSort?.close();
     this.agentScroll?.release();
     this.menuFocus?.release?.();
     this.historyClosed = true; this.historyWatchGeneration++;
@@ -881,20 +908,24 @@ export default class WorkbenchAgents extends View {
         navigate:(id,cx) => this.jumpHistory(id,cx)}, theme()), "messages", () => this.historyPreview());
     }
     if (this.role === "services") {
-      // Projects list their blocks; a project with a preview stack shows its header controls
-      // (`project` enables them in listPanel, which reads `members[0].root`).
+      // Projects list their blocks; `project` enables the stack's header controls.
       const stacks = new Map(this.services.stacks().map(s => [s.key, s]));
       const groups = this.serviceBlocks().map(p => {
         const stack = stacks.get(p.members.find(m => m.managed)?.stack);
         return {...p, stack, project:Boolean(stack), rows:p.members, members:p.blocks};
       });
+      this.serviceSort.sync(groups.flatMap(p => [
+        {key:serviceScope(p.id), ids:p.members.filter(b => b.id !== 'detected').map(b => b.id)},
+        ...p.members.filter(b => b.group && !this.collapsed.has(b.id))
+          .map(b => ({key:serviceScope(p.id, b.id), ids:b.members.map(s => s.key)})),
+      ]), cx);
       // The first scan happens once this view is on screen.
       if (!this.scanned && !checking() && this.servicesShown()) { this.scanned = true; this.scan(cx); }
       const lines = servicesPreviewLines(groups);
       // The rail's own drag needs these rows when Services is not on screen.
       if (!checking() && this.servicesShown() && JSON.stringify(shared(LINES_KEY)) !== JSON.stringify(lines)) setShared(LINES_KEY, lines);
       const panel = this.listPanel("global-services", "services-list", "service-project", "No services running in open projects",
-        groups, b => this.serviceBlock(b), this.serviceError || this.openError || this.services.error, g => this.stackHeader(g),
+        groups, null, this.serviceError || this.openError || this.services.error, g => this.stackHeader(g),
         null, this.spot ? this.servicesHeader() : null);
       return this.spot ? this.previewSource(panel, "services", () => ({title:"Services", lines})) : panel;
     }
