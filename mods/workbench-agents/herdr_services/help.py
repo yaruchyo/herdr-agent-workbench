@@ -21,18 +21,27 @@ MODEL
   Selection    Per repository: the primary checkout or one feature worktree.
                `herdr-run switch` and Herdr's Worktrees panel change the same
                selection; they stay in sync in both directions.
+  Group        The servers of one application, e.g. group "Cronvy" = its
+               backend, apps catalog and frontend. Herdr's Services panel
+               shows each group as one block; `--group` starts, stops and
+               restarts them together.
 
 THE WORKFLOW (commands work from anywhere inside the project)
   1. herdr-run status
-       What is registered and running. Reuse what exists.
+       What is registered and running, by group. Reuse what exists.
   2. Not registered yet? Register it once (herdr-run help register):
        herdr-run register NAME --project PROJECT --repo REPO_PATH \\
-         --port PORT --health URL [--share data/app.db] -- COMMAND ...
+         --group APP --port PORT --health URL [--share data/app.db] \\
+         -- COMMAND ...
+       Give every server of one application the same --group. Unsure which
+       servers belong together? Ask the user.
   3. herdr-run worktree create BRANCH --repo REPO_PATH
        New feature: branch + worktree + links to the shared environment.
        Work only inside the printed folder.
-  4. herdr-run up NAME
-       Start a server on its repository's current selection.
+  4. herdr-run up --group APP        (one server alone: herdr-run up NAME)
+       Start an application: all servers of its group, each on its
+       repository's current selection. Asked to "start the server" of an app
+       that has a group? Start the group.
   5. herdr-run switch BRANCH        (back: herdr-run switch main)
        Run the feature: its repositories' running servers restart on the
        worktree, others keep running. Herdr's Worktrees, Project tree and
@@ -45,10 +54,12 @@ THE WORKFLOW (commands work from anywhere inside the project)
        move back to main first. Add --discard only when told to drop work.
 
 COMMANDS
-  status [--json]                   servers: state, URL, branch, folder, error
+  status [--group G] [--json]       servers: state, URL, branch, folder, error
   up [NAME ...]                     start (default: all servers of the project)
   down [NAME ...]                   stop (default: all servers of the project)
   restart NAME                      restart a server (starts it when stopped)
+  up|down|restart --group G         the same for every server of group G
+  register NAME --update --group G  put a server into group G ("" removes it)
   logs NAME [--lines N]             recent output of a server
   switch BRANCH|main                select a feature for its repositories
   worktree create|list|link|remove  feature worktrees (help worktrees)
@@ -89,7 +100,8 @@ nothing. Re-registering a NAME replaces its whole definition (options left out
 reset to defaults). To change some options and keep the rest, use --update.
 
   herdr-run register NAME --project PROJECT --repo REPO_PATH --port PORT \\
-    --health URL [--label TEXT] [--timeout SECONDS] [--env-file PATH] \\
+    --health URL [--group APP] [--label TEXT] [--timeout SECONDS] \\
+    [--env-file PATH] \\
     [--check 'CMD'] [--prepare 'CMD'] [--input FILE ...] [--output PATH ...] \\
     [--share PATH ...] [--env KEY=VALUE ...] [--require PATH ...] \\
     [--login-env Label=KEY ...] [--secret-env Label=KEY ...] -- COMMAND ARG ...
@@ -118,6 +130,14 @@ OPTIONS AND WHY
                 option, e.g. vite --strictPort).
   --health      HTTP URL returning 2xx/3xx only when the app is really ready.
                 Without it, owning the port counts as ready (weaker).
+  --group       The application this server belongs to (up to 40 chars, any
+                case), e.g. "Cronvy" for its backend, catalog and frontend.
+                Services shows a group as one block; `up/down/restart --group`
+                act on all of it. Register every server of one app with the
+                same group; a single-server app gets its own group. Ask the
+                user when it is unclear which servers belong together.
+                Changing only the group never restarts anything.
+  --label       Display name in Services and status (default: NAME).
   --timeout     Seconds to wait for health after start (default 120).
   --env-file    The .env the app loads, relative to the server folder (.env).
                 Used for login details shown in Services and to restart when
@@ -154,6 +174,10 @@ UPDATE SOME OPTIONS
   --share/--output links it into existing worktrees immediately. A running
   server uses the change after `herdr-run restart NAME`. To remove a list entry,
   re-register the full definition (see `herdr-run show`).
+  Group servers that are already registered (no restart needed):
+    herdr-run register platform --update --group Cronvy
+    herdr-run register frontend --update --group Cronvy
+  Remove a server from its group: --update --group ""
 
 EXAMPLES
   Python app in a nested repository with a SQLite database:
@@ -179,7 +203,8 @@ SEVERAL AT ONCE
   herdr-run register --project ROOT --file FILE (or --file - for stdin) with
   {"services":[{"name":"api","repo":"backend","port":8000,"start":[...],
   "health":"...","check":["sh","-c","..."],"prepare":[...],"inputs":[...],
-  "outputs":[...],"shared":[...],"env_file":".env","details":[...]}]}
+  "outputs":[...],"shared":[...],"env_file":".env","details":[...],
+  "group":"App"}]}
   --replace replaces the project's whole list.
 
 REMOVE
@@ -197,6 +222,19 @@ STARTING AND STOPPING
   herdr-run down [NAME ...]   Stops servers (default: all of the project).
   herdr-run restart NAME      Restarts one server (starts it when stopped).
   NAME is looked up in the current project first, then in all registrations.
+
+GROUPS (one application's servers)
+  herdr-run up --group APP       Starts every server of the group together;
+                                 healthy running members are kept.
+  herdr-run down --group APP     Stops the group's servers only.
+  herdr-run restart --group APP  Restarts running members and starts stopped
+                                 ones, in one step.
+  herdr-run status --group APP   Only that group's servers.
+  The group is looked up in the current project (or --project), ignoring
+  case; give server names or --group, not both. Servers of other groups keep
+  running. Herdr's Services panel shows one block per group with the same
+  Start/Stop/Restart; it lists running, starting and failed servers only, so a
+  stopped server disappears from it until it is started again.
   Run the first `up` of a project from a terminal: it records the toolchain
   PATH that Herdr (with its minimal PATH) uses later (help internals).
 
@@ -236,9 +274,9 @@ READINESS, FAILURE AND RECOVERY
   progress; Stop cancels pending starts and never triggers a restart.
 
 STATUS AND LOGS
-  herdr-run status        every registered server: state (ready, starting,
-                          unhealthy, failed, stopped), URL, branch, folder and
-                          the last error.
+  herdr-run status        every registered server, under its group: state
+                          (ready, starting, unhealthy, failed, stopped), URL,
+                          branch, folder and the last error.
   herdr-run status --json machine-readable (may include login values).
   herdr-run logs NAME     the server terminal's recent output (--lines N).
 """
@@ -429,6 +467,10 @@ herdr-run troubleshooting: symptom -> action.
   No registered server named X     `herdr-run status`; register it, or pass
                                    --project for another project.
   No registered project for ...    Run inside the project, or pass --project.
+  has no server group X            The error lists the project's groups; add
+                                   servers with register NAME --update --group.
+  Stopped server not in Services   Expected: the panel lists running servers.
+                                   `herdr-run up NAME` / `up --group APP`.
   Run `herdr-run up` once from a terminal
                                    Herdr lacks the toolchain PATH: run the
                                    first `up` of the project in a terminal.

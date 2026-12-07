@@ -74,11 +74,19 @@ Herdr's app home.
   Preparation receipts also stay outside the repository. An explicit check can
   adopt existing dependencies without reinstall; changed inputs run the recorded
   package-manager command. Shared live environments are never modified by preflight.
-  A failed switch attempts recovery. Services shows actual checkout, credentials
-  (masked), logs, and per-server Start/Stop/Restart. Application startup costs
-  remain application costs; this runner does not patch them away.
+  A failed switch attempts recovery. Services shows actual checkout, port with
+  Copy (`http://localhost:PORT`), credentials (masked), logs, and per-server
+  Stop/Restart. Application startup costs remain application costs; this runner
+  does not patch them away.
+- Server groups: `herdr-run register NAME --update --group APP` puts the servers
+  of one application (e.g. Cronvy's backend, apps catalog and frontend) into one
+  foldable Services block with a running count and Start/Restart/Stop for all of
+  them; `herdr-run up|down|restart|status --group APP` does the same from a
+  terminal. Changing a group restarts nothing. Services lists running, starting
+  and failed servers only: a stopped server disappears until it starts again.
 - Agents follow one workflow from `herdr-run --help`: register each server once
-  under the opened project (nested repositories included), `herdr-run up NAME`,
+  under the opened project (nested repositories included) with its app's
+  `--group`, `herdr-run up --group APP` (one server alone: `up NAME`),
   `herdr-run worktree create BRANCH --repo PATH`, `herdr-run switch BRANCH` /
   `switch main`. A command-line switch also selects the worktree in Herdr, so
   Worktrees, Project and Commit always match what the servers run.
@@ -224,7 +232,7 @@ opens a temporary fixture overlay, captures those states, and removes the fixtur
 `python3 -B tests/native_branches.py` checks populated first/middle/last pages of
 a 35,000-branch tree using the native renderer.
 `python3 -B tests/history-native.py` checks seven history descriptions, the
-Agents states and nine Services states. The Node
+Agents states and thirteen Services states (groups folded/busy, copied port). The Node
 history-view test separately invokes deferred rows to catch handler registration
 errors that an initial native check cannot catch. Exercise real scrolling,
 selection, message jumping and divider resizing in the app after installing.

@@ -348,6 +348,65 @@ class StorageAndBoundaryTests(Fixture):
             recipes.register(self.root,[{'name':'bad','repo':'api','port':8000,'start':['x']}])
         self.assertEqual([s.name for s in recipes.load(self.root).services],['api','web','jobs'])
 
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        split = argv.index('--') if '--' in argv else len(argv)
+        argv = [*argv[:split], '--project', str(self.root), *argv[split:]]
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(argv, environ={'PATH': '/tools'}, cwd=self.root,
+                            system=self.system, store=self.store)
+        return code, out.getvalue(), err.getvalue()
+
+    def live(self):
+        return {s['name']: (s['state'], s['terminal']) for s in self.stacks.status([recipes.load(self.root)])[0]['services']}
+
+    def test_groups_are_registered_without_restart_and_act_together(self):
+        code, out, _ = self.cli('register', 'api', '--update', '--group', 'Shop')
+        self.assertEqual(code, 0)
+        self.assertNotIn('restart', out)
+        self.cli('register', 'web', '--update', '--group', 'Shop')
+        self.cli('register', 'docs', '--repo', 'web', '--port', '7000', '--group', 'Docs', '--', 'serve', '7000')
+        recipe = recipes.load(self.root)
+        self.assertEqual((recipe.groups(), recipe.members('shop')), (['Shop', 'Docs'], ['api', 'web']))
+        self.assertEqual(self.cli('up', '--group', 'shop')[0], 0)
+        self.assertEqual(self.cli('up', 'docs')[0], 0)
+        before = self.live()
+        self.assertEqual({n: s for n, (s, _) in before.items()}, {'api': 'ready', 'web': 'ready', 'docs': 'ready'})
+        # Restarting the group replaces its members only.
+        self.assertEqual(self.cli('restart', '--group', 'Shop')[0], 0)
+        after = self.live()
+        self.assertEqual(after['docs'], before['docs'])
+        self.assertNotEqual(after['api'][1], before['api'][1])
+        self.assertNotEqual(after['web'][1], before['web'][1])
+        # Stopping the group leaves the other group running.
+        self.assertEqual(self.cli('down', '--group', 'Shop')[0], 0)
+        self.assertEqual({n: s for n, (s, _) in self.live().items()}, {'api': 'stopped', 'web': 'stopped', 'docs': 'ready'})
+        # One running and one stopped member: restart does both in one activation.
+        self.cli('up', 'api')
+        launches = len(self.actions('launch'))
+        self.assertEqual(self.cli('restart', '--group', 'Shop')[0], 0)
+        self.assertEqual(sorted(c[1].split('-')[-1] for c in self.actions('launch')[launches:]), ['api', 'web'])
+        self.assertEqual(self.live()['docs'], before['docs'])
+        code, out, _ = self.cli('status', '--group', 'Shop', '--json')
+        services = json.loads(out)[0]['services']
+        self.assertEqual([(s['name'], s['group']) for s in services], [('api', 'Shop'), ('web', 'Shop')])
+        code, out, _ = self.cli('status')
+        self.assertLess(out.index('[Shop]'), out.index('[Docs]'))
+        # Removing the group keeps the server registered.
+        self.cli('register', 'docs', '--update', '--group', '')
+        self.assertEqual(recipes.load(self.root).service('docs').group, '')
+
+    def test_group_errors_name_the_known_groups(self):
+        self.cli('register', 'api', '--update', '--group', 'Shop')
+        code, _, err = self.cli('up', '--group', 'nope')
+        self.assertEqual(code, 1)
+        self.assertIn('Groups: Shop', err)
+        self.assertIn('not both', self.cli('up', 'api', '--group', 'Shop')[2])
+        self.assertIn('--group works with', self.cli('logs', '--group', 'Shop')[2])
+        with self.assertRaises(recipes.RecipeError):
+            recipes.register(self.root, [{'name': 'x', 'repo': 'api', 'port': 1234, 'start': ['x'], 'group': 'a\nb'}])
+        self.assertFalse(self.actions('launch'))
+
     def test_state_updates_are_process_safe_and_files_private(self):
         workers=[multiprocessing.Process(target=increment,args=(str(self.store.root),)) for _ in range(3)]
         for w in workers:w.start()

@@ -65,7 +65,7 @@ const labelFor = (owner, cwd) => {
 // supervisor and its worker) are one row.
 export function serviceRows(processes, stacks, {catalog = [], inventory = {}, closedProjects = []} = {}) {
   const known = checkouts(catalog, inventory, new Set(closedProjects));
-  // Stopped servers of open projects stay listed so they can be started here.
+  // Stacks of open projects, and any with a live server elsewhere.
   stacks = stacks.filter(s => s.services.some(v => v.state !== "stopped") || ownerFor(known, clean(s.project)));
   const owned = new Set(stacks.flatMap(s => s.services.filter(v => v.terminal).map(v => v.port)));
   const rows = [], merged = new Map();
@@ -84,9 +84,11 @@ export function serviceRows(processes, stacks, {catalog = [], inventory = {}, cl
   stacks.forEach(stack => {
     const root = clean(stack.project), project = ownerFor(known, root)?.project;
     stack.services.forEach((service, index) => {
+      // A stopped server leaves the panel; one that stopped with an error stays to explain it.
+      if (service.state === "stopped" && !service.error) return;
       const cwd = service.cwd ? clean(service.cwd) : null, owner = cwd && ownerFor(known, cwd);
       const ready = service.state === "ready";
-      rows.push({...service, managed: true, key: `${stack.key}/${service.name}`, stack: stack.key, root,
+      rows.push({...service, group: service.group || "", managed: true, key: `${stack.key}/${service.name}`, stack: stack.key, root,
         cwd, ports: ready ? [service.port] : [], urls: ready ? [service.url] : [],
         branch: owner?.branch || null, checkout: owner ? labelFor(owner, cwd) : cwd || "",
         order: project ? known.find(c => c.project === project).order : Infinity, rank: index,
@@ -94,9 +96,44 @@ export function serviceRows(processes, stacks, {catalog = [], inventory = {}, cl
         project: project?.name || basename(root), machine: null});
     });
   });
-  // A stack keeps its recipe order above the project's other listeners.
+  // Stacks keep their recipe order above the project's other listeners; the
+  // project's own registration comes before nested ones.
+  const own = row => row.root === clean(catalog.find(p => p.id === row.projectId)?.root) ? 0 : 1;
   return rows.sort((a, b) => a.order - b.order || Boolean(b.managed) - Boolean(a.managed) ||
-    (a.managed ? a.rank - b.rank : a.label.localeCompare(b.label) || (a.ports[0] || 0) - (b.ports[0] || 0)));
+    (a.managed ? own(a) - own(b) || a.root.localeCompare(b.root) || a.rank - b.rank
+      : a.label.localeCompare(b.label) || (a.ports[0] || 0) - (b.ports[0] || 0)));
+}
+
+const sameGroup = (a, b) => (a || "").toLowerCase() === (b || "").toLowerCase();
+
+// Projects, each split into blocks: one per registered group (in registration
+// order), the ungrouped servers of each registration, then detected listeners.
+// Group counts include its stopped members, which have no row of their own.
+export function serviceBlocks(rows, stacks = []) {
+  const byStack = new Map(stacks.map(stack => [stack.key, stack])), projects = new Map();
+  for (const row of rows) {
+    if (!projects.has(row.groupKey)) projects.set(row.groupKey,
+      {id: row.groupKey, name: row.project, machine: row.machine, members: [], blocks: new Map()});
+    const project = projects.get(row.groupKey), stack = row.managed ? byStack.get(row.stack) : null;
+    project.members.push(row);
+    let id, block;
+    if (!row.managed) {
+      id = "detected"; block = {name: "Detected"};
+    } else if (row.group) {
+      id = `group:${row.stack}/${row.group.toLowerCase()}`;
+      const members = (stack?.services || []).filter(service => sameGroup(service.group, row.group));
+      const running = members.filter(service => service.state !== "stopped").length;
+      block = {name: row.group, group: row.group, total: members.length, running, stopped: members.length - running};
+    } else {
+      id = `stack:${row.stack}`;
+      block = {name: basename(row.root) === row.project ? "Other services" : basename(row.root)};
+    }
+    if (!project.blocks.has(id)) project.blocks.set(id, {id, stack: row.stack || null, root: row.root || null,
+      group: null, members: [], ...block});
+    project.blocks.get(id).members.push(row);
+  }
+  return [...projects.values()].map(project => ({...project, blocks: [...project.blocks.values()]
+    .sort((a, b) => (a.id === "detected") - (b.id === "detected"))}));
 }
 
 // What the stack header says: what runs, what is selected and what is happening.

@@ -35,6 +35,8 @@ export function createServices({exec, helper}) {
       ...(generation ? ["--generation", String(generation)] : []), ...target(workspace)], SWITCH_MS)),
     down: (root, name) => cli(["down", ...(name ? [name] : []), "--project", root, "--from-herdr"], SWITCH_MS),
     restart: (root, service) => cli(["restart", service, "--project", root, "--from-herdr"], SWITCH_MS),
+    // `action` is up, down or restart, for every server of the group.
+    group: (action, root, group) => cli([action, "--group", group, "--project", root, "--from-herdr"], SWITCH_MS),
     get error() { return error || discovery.error; },
   };
 }

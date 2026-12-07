@@ -136,8 +136,10 @@ class Stacks:
                     state.update(active=active, last_good=active, launching=None, failed_launch=None,
                         transition={"phase": "ready", "target": target["workspace"], "timings": timings})
 
+                # force: True (all), one service name, or a collection of names.
+                forced = {force} if isinstance(force, str) else set(force or ()) if force is not True else set(runs)
                 changed = {name: run for name, run in runs.items()
-                           if force is True or name == force or run != old.get(name) or observed[name]["state"] != "ready"}
+                           if name in forced or run != old.get(name) or observed[name]["state"] != "ready"}
                 removed = {name: run for name, run in old.items() if name not in runs}
                 if not changed and not removed:
                     timings["total"] = round(self.clock() - start, 3)
@@ -406,6 +408,9 @@ class Stacks:
                     "cwd": r["cwd"], "details": r.get("details", []),
                     "error": transition.get("error", "") if transition.get("service") == name else ""})
             order = [s.name for s in recipe.services] if recipe else []
+            groups = {s.name: s.group for s in recipe.services} if recipe else {}
+            for service in services:
+                service["group"] = groups.get(service["name"], "")
             services.sort(key=lambda s: order.index(s["name"]) if s["name"] in order else len(order))
             result.append({"key": key, "project": state.get("project") or str(recipe.root), "desired": state.get("desired", "stopped"),
                 "workspace": (state.get("active") or {}).get("workspace"),

@@ -80,20 +80,23 @@ import { setShared } from './agents/fixture-herdr.js';
 export default class ServicesFixture extends WorkbenchAgents {
   init(input,cx) {
     super.init({role:'services'},cx);
-    const base={managed:true,stack:'shop-1',root:'/work/shop',projectId:'p',groupKey:'p',project:'Shop',error:'',details:[]};
+    const base={managed:true,stack:'shop-1',root:'/work/shop',projectId:'p',groupKey:'p',project:'Shop',error:'',details:[],group:'Shop'};
     const api={...base,key:'shop-1/api',name:'api',label:'Platform API',state:'ready',ports:[8000],urls:['http://localhost:8000'],
+      port:8000,url:'http://localhost:8000',
       terminal:'t1',cwd:'/work/shop/.worktrees/login/api',checkout:'.worktrees/login/api',branch:'feature/login',
       details:[{label:'Login',value:'admin@example.test',secret:false},{label:'Password',value:'dev123',secret:true}]};
     const web={...base,key:'shop-1/web',name:'web',label:'Frontend',state:'starting',ports:[],urls:[],terminal:'t2',
-      cwd:'/work/shop/.worktrees/login/web',checkout:'.worktrees/login/web',branch:'feature/login'};
-    const catalog={...base,key:'shop-1/catalog',name:'catalog',label:'Catalog API',state:'failed',ports:[],urls:[],terminal:null,
-      cwd:'/work/shop/.worktrees/login/catalog',checkout:'.worktrees/login/catalog',
+      port:5173,url:'http://localhost:5173',cwd:'/work/shop/.worktrees/login/web',checkout:'.worktrees/login/web',branch:'feature/login'};
+    const catalog={...base,group:'',key:'shop-1/catalog',name:'catalog',label:'Catalog API',state:'failed',ports:[],urls:[],terminal:null,
+      port:8001,url:'http://localhost:8001',cwd:'/work/shop/.worktrees/login/catalog',checkout:'.worktrees/login/catalog',
       error:'Catalog API exited with code 1\\\\nModuleNotFoundError: No module named fastapi'};
     const other={key:'9',pids:['9','10'],program:'python3.13',label:'tools',branch:'main',cwd:'/work/shop/tools',
       ports:[5001],urls:['http://localhost:5001'],projectId:'p',groupKey:'p',project:'Shop'};
     this.fixtureServices=[api,web,catalog,other];
+    // The stack also has a stopped Shop member, which has no row but counts.
     this.fixtureStack={key:'shop-1',project:'/work/shop',desired:'running',workspace:'login',requested:'login',
-      transition:{phase:'ready',target:'login'},services:[]};
+      transition:{phase:'ready',target:'login'},services:[...[api,web,catalog].map(({name,state,group})=>({name,state,group})),
+        {name:'docs',state:'stopped',group:'Shop'}]};
     this.fixtureSelected={name:'login',members:[]};
     this.services.stacks=()=>[this.fixtureStack];
     MODE
@@ -141,6 +144,11 @@ def main():
             'stack-mismatch': "this.fixtureSelected={name:'checkout-flow',members:[]};",
             'stack-failed': "this.fixtureStack={...this.fixtureStack,workspace:null,transition:{phase:'failed',target:'login',error:'Catalog API exited'}};",
             'services-error': "this.serviceError='No services registered for this project';",
+            'group-collapsed': "this.collapsed.add('group:shop-1/shop');",
+            'group-busy': "this.serviceBusy='group:shop-1/shop';",
+            'port-copied': "this.expanded.add('shop-1/api');this.copied={key:'shop-1/api',at:Date.now()};",
+            'group-all-running': "this.fixtureStack.services=this.fixtureStack.services.filter(s=>s.name!=='docs');",
+            'empty': "this.fixtureServices=[];",
         }.items():
             (target / 'main.js').write_text(SERVICES_SOURCE.replace('MODE',body))
             subprocess.run(['herdr-app','check',str(target)],check=True)

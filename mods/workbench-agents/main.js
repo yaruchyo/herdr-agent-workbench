@@ -6,7 +6,7 @@ import { agents, terminals, panes, spaces, focused, layout, theme, shared, setSh
   run, props, nextCommand, checking, exec, appHome, notify, window, settings, machines } from "herdr";
 import { agentRows, agentTabs, projectGroups, withProjects, closeAction, STATES, findNode } from "./model.js";
 import { createServices } from "./services.js";
-import { stackSummary } from "./services-model.js";
+import { stackSummary, serviceBlocks } from "./services-model.js";
 import { createAgentActions, FOLLOW_UP_ICON } from "./agent-actions.js";
 import { createContextMenu } from "./context-menu.js";
 import { createHistory } from "./history.js";
@@ -48,6 +48,7 @@ export default class WorkbenchAgents extends View {
     if (this.role === "services" || this.role === "rail") this.services = createServices({exec, helper:HERDR_RUN()});
     if (this.role === "services") {
       this.expanded = new Set(); this.revealed = new Set(); this.serviceBusy = null; this.serviceError = null;
+      this.collapsed = new Set(); this.copied = null;
     }
     if (this.role === "panel") {
       this.menu = null; this.menuFocus = cx.focus_handle(); this.contextMenu = createContextMenu(WORKSPACE.outerInset);
@@ -110,6 +111,10 @@ export default class WorkbenchAgents extends View {
       const row = this.serviceRows()[Number(command.slice(15))-1];
       if (row?.managed) this.expanded.has(row.key) ? this.expanded.delete(row.key) : this.expanded.add(row.key);
     }
+    else if (/^toggle-block-\d+$/.test(command)) {
+      const block = this.serviceBlocks().flatMap(p => p.blocks)[Number(command.slice(13))-1];
+      if (block) this.collapsed.has(block.id) ? this.collapsed.delete(block.id) : this.collapsed.add(block.id);
+    }
   }
 
   historyCommand(command, cx) {
@@ -134,7 +139,16 @@ export default class WorkbenchAgents extends View {
 
   serviceRows() { return this.services.rows(this.serviceState()); }
 
-  scan(cx) { cx.spawn(async cx => { await this.services.scan(); cx.notify(); }); }
+  serviceBlocks() { return serviceBlocks(this.serviceRows(), this.services.stacks()); }
+
+  // "Copied" shows until the first refresh at least a second later.
+  scan(cx) {
+    cx.spawn(async cx => {
+      await this.services.scan();
+      if (this.copied && Date.now() - this.copied.at > 1000) this.copied = null;
+      cx.notify();
+    });
+  }
 
   // Worktree selections arrive as captured requests, one per project. Each is
   // handed to herdr-run, which serializes them and drops superseded ones; a
@@ -416,7 +430,7 @@ export default class WorkbenchAgents extends View {
   // Stack header: what is happening. Servers start/stop individually (row
   // actions) on the checkout selected for their repository in Worktrees.
   stackHeader(group) {
-    const t = theme(), stack = group.stack, root = group.members[0].root;
+    const t = theme(), stack = group.stack, root = stack.project;
     const s = stackSummary(stack, null), busy = s.busy || this.serviceBusy === "stack:" + stack.key;
     const live = stack.services.some(v => v.state !== "stopped");
     const text = s.busy ? `${PHASES[s.phase]} ${s.target}` : s.phase === "failed" ? "Failed" : live ? "Running" : "Stopped";
@@ -427,7 +441,28 @@ export default class WorkbenchAgents extends View {
         cx => this.serviceAction("stack:" + stack.key, () => this.services.down(root), cx))));
   }
 
-  // herdr-run services: click expands details; ports still open directly.
+  // One application's servers: click folds; a group acts on all its servers.
+  serviceBlock(b) {
+    const t = theme(), open = !this.collapsed.has(b.id), busy = this.serviceBusy === b.id;
+    const act = (label, action) => this.smallButton(`${b.id}-${action}`, label,
+      cx => this.serviceAction(b.id, () => this.services.group(action, b.root, b.group), cx));
+    const header = h_flex().id(`service-block-${b.id}`).h(28).flex_none().px(6).gap(6).items_center()
+      .rounded(RADIUS.control).cursor_pointer().hover(e => e.bg(t.hover))
+      .on_click((_e, cx) => { open ? this.collapsed.add(b.id) : this.collapsed.delete(b.id); cx.notify(); })
+      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.muted))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(t.foreground).child(b.name))
+      .when(Boolean(b.group), e => e.child(div().flex_none().text_size(10).text_color(t.dim)
+        .tooltip(`${b.running} of ${b.total} servers running`).child(`${b.running}/${b.total}`)))
+      .when(busy, e => e.child(svg("mods/workspace-chrome/spinner.svg").size(11).text_color(t.muted).spin(900)))
+      .when(Boolean(b.group) && !busy, e => e
+        .when(b.stopped > 0, e => e.child(act("Start", "up")))
+        .when(b.running > 0, e => e.child(act("Restart", "restart")).child(act("Stop", "down"))));
+    return v_flex().id(`service-block-box-${b.id}`).flex_none().gap(1).pb(4).child(header)
+      .when(open, e => e.child(v_flex().id(`service-block-members-${b.id}`).pl(8).gap(1)
+        .children(b.members.map(s => this.serviceRow(s)))));
+  }
+
+  // herdr-run services: click expands details, including the port to open or copy.
   managedRow(s) {
     const t = theme(), open = this.expanded.has(s.key), busy = this.serviceBusy === s.key;
     const status = SERVICE_STATES[s.state] || SERVICE_STATES.stopped;
@@ -440,9 +475,18 @@ export default class WorkbenchAgents extends View {
       .when(Boolean(s.branch), e => e.child(div().max_w(110).flex_none().truncate().text_size(11).text_color(t.dim).child(s.branch)))
       .when(busy || s.state === "starting", e => e.child(div().flex_none().tooltip(busy ? "Working…" : status.label)
         .child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.muted).spin(900))))
-      .when(!busy && Boolean(status.color), e => e.child(div().flex_none().text_size(11).text_color(t[status.color]).child(status.label)))
-      .children(this.portLinks(s, t));
+      .when(!busy && Boolean(status.color), e => e.child(div().flex_none().text_size(11).text_color(t[status.color]).child(status.label)));
     if (!open) return header;
+    const copied = this.copied?.key === s.key;
+    const port = h_flex().id(`service-${s.key}-port`).min_h(22).px(6).gap(8).items_center().rounded(RADIUS.control)
+      .child(div().w(84).flex_none().truncate().text_size(11).text_color(t.dim).child("Port"))
+      .child(div().id(`service-${s.key}-port-link`).flex_none().px(5).rounded(RADIUS.control).cursor_pointer()
+        .text_size(11).text_color(t.accent).hover(e => e.bg(t.selected)).tooltip(`Open ${s.url}`)
+        .on_click((_e, cx) => { cx.stop_propagation(); this.openService(s.url, cx); }).child(`:${s.port}`))
+      .child(div().flex_1())
+      .child(this.smallButton(`service-${s.key}-copy`, copied ? "Copied" : "Copy", cx => {
+        cx.write_to_clipboard(s.url); this.copied = {key:s.key, at:Date.now()}; cx.notify();
+      }, `Copy ${s.url}`));
     const detail = (id, key, value, copied, extra = null) => h_flex().id(id).min_h(22).px(6).gap(8).items_center().rounded(RADIUS.control)
       .cursor_pointer().hover(e => e.bg(t.hover)).tooltip("Click to copy").on_click((_e, cx) => cx.write_to_clipboard(copied))
       .child(div().w(84).flex_none().truncate().text_size(11).text_color(t.dim).child(key))
@@ -453,6 +497,7 @@ export default class WorkbenchAgents extends View {
         .when(Boolean(s.error), e => e.child(div().id(`service-${s.key}-error`).px(6).py(2).text_size(11)
           .text_color(t.blocked).truncate().tooltip(s.error).child(s.error.split("\n")[0])))
         .when(Boolean(s.cwd), e => e.child(detail(`service-${s.key}-checkout`, "Checkout", s.checkout, s.cwd)))
+        .child(port)
         .children(s.details.map(({label, value, secret}) => {
           const id = s.key + "/" + label, shown = !secret || this.revealed.has(id);
           return detail(`service-${s.key}-detail-${label}`, label, shown ? value : "••••••••", value,
@@ -613,14 +658,15 @@ export default class WorkbenchAgents extends View {
         navigate:(id,cx) => this.jumpHistory(id,cx)}, theme());
     }
     if (this.role === "services") {
-      // A group with a preview stack shows its header controls; `project` enables them in listPanel.
+      // Projects list their blocks; a project with a preview stack shows its header controls
+      // (`project` enables them in listPanel, which reads `members[0].root`).
       const stacks = new Map(this.services.stacks().map(s => [s.key, s]));
-      const groups = projectGroups(this.serviceRows()).map(g => {
-        const stack = stacks.get(g.members.find(m => m.managed)?.stack);
-        return {...g, stack, project:Boolean(stack)};
+      const groups = this.serviceBlocks().map(p => {
+        const stack = stacks.get(p.members.find(m => m.managed)?.stack);
+        return {...p, stack, project:Boolean(stack), rows:p.members, members:p.blocks};
       });
       return this.listPanel("global-services", "services-list", "service-project", "No services running in open projects",
-        groups, s => this.serviceRow(s), this.serviceError || this.openError || this.services.error, g => this.stackHeader(g));
+        groups, b => this.serviceBlock(b), this.serviceError || this.openError || this.services.error, g => this.stackHeader(g));
     }
     const rows = this.rows();
     if (this.role === "rail" && !checking()) {
