@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseListeners, parseFolders, serviceRows, stackSummary } from '../mods/workbench-agents/services-model.js';
+import { parseListeners, parseFolders, serviceRows, serviceBlocks, stackSummary } from '../mods/workbench-agents/services-model.js';
 import { ServiceDiscovery } from '../mods/workbench-agents/services-discovery.js';
 import { createServices } from '../mods/workbench-agents/services.js';
 
@@ -111,6 +111,35 @@ test('stack services own their ports, keep recipe order and group under their pr
   assert.deepEqual(stopped, []);
 });
 
+test('stopped servers leave the panel unless they stopped with an error', () => {
+  const s = stack([['api', 8000, 'ready', '/work/app/api'], ['web', 5173, 'stopped', '/work/app/web'], ['jobs', 9000, 'stopped', '/work/app/jobs']]);
+  s.services[2].error = 'jobs did not become healthy';
+  assert.deepEqual(serviceRows([], [s], state).map(r => r.name), ['api', 'jobs']);
+  assert.deepEqual(serviceRows([], [stack([['api', 8000, 'stopped', '/work/app/api']])], state), []);
+});
+
+test('blocks follow registered groups, count hidden members and keep detected listeners last', () => {
+  const app = stack([['platform', 8000, 'ready', '/work/app/api'], ['catalog', 8001, 'starting', '/work/app/catalog'],
+    ['frontend', 5173, 'stopped', '/work/app/web'], ['crm', 5050, 'ready', '/work/app/crm'], ['misc', 7000, 'ready', '/work/app/misc']]);
+  ['Cronvy', 'cronvy', 'Cronvy', 'CRM', ''].forEach((group, i) => { app.services[i].group = group; });
+  const nested = stack([['analytics', 6000, 'ready', '/work/app/analytics']], {key:'analytics-1', project:'/work/app/analytics'});
+  const processes = [{pid:'9', program:'node', ports:[3000], cwd:'/work/app/tools'}];
+  const rows = serviceRows(processes, [app, nested], state);
+  const [project] = serviceBlocks(rows, [app, nested]);
+  assert.equal(project.name, 'app');
+  assert.deepEqual(project.blocks.map(b => [b.name, b.members.map(m => m.name || m.label)]), [
+    ['Cronvy', ['platform', 'catalog']], ['CRM', ['crm']], [null, ['misc']], [null, ['analytics']], ['Detected', ['tools']]]);
+  // Ungrouped servers have no header: they are plain rows under the project.
+  assert.deepEqual(project.blocks.map(b => Boolean(b.plain)), [false, false, true, true, false]);
+  const cronvy = project.blocks[0];
+  assert.deepEqual([cronvy.group, cronvy.total, cronvy.running, cronvy.stopped, cronvy.root], ['Cronvy', 3, 2, 1, '/work/app']);
+  assert.equal(project.blocks[2].group, null);
+  // A group whose servers are all stopped disappears with its project.
+  const stopped = stack([['platform', 8000, 'stopped', '/work/app/api']]);
+  stopped.services[0].group = 'Cronvy';
+  assert.deepEqual(serviceBlocks(serviceRows([], [stopped], state), [stopped]), []);
+});
+
 test('the stack summary tells running, selected and in-progress worktrees apart', () => {
   const ready = stackSummary(stack([]), 'feature');
   assert.deepEqual([ready.preview, ready.phase, ready.busy, ready.mismatch], ['feature', 'ready', false, false]);
@@ -152,6 +181,15 @@ test('the factory reads herdr-run status and sends every stack action through it
     ['follow', '--generation', '7', ...target], ['down', 'api', '--project', '/work/app', '--from-herdr'],
     ['restart', 'api', '--project', '/work/app', '--from-herdr']]);
   assert.equal(calls[1].options.timeout, 600000);
+});
+
+test('group actions go through herdr-run with the group and its project', async () => {
+  const {exec, calls} = cliExec([], [{code:0}, {code:0}, {code:0}]);
+  const services = createServices({exec, helper:'h'});
+  for (const action of ['up', 'restart', 'down']) await services.group(action, '/work/app', 'Cronvy');
+  assert.deepEqual(calls.map(c => c.args.slice(2)), ['up', 'restart', 'down'].map(action =>
+    [action, '--group', 'Cronvy', '--project', '/work/app', '--from-herdr']));
+  assert.equal(calls[0].options.timeout, 600000);
 });
 
 test('a failing status read is reported without losing the listeners', async () => {

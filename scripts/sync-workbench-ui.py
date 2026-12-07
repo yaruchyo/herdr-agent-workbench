@@ -112,6 +112,7 @@ layout_fields = {
        for name in ['vertical-split','work-and-agents','agents-view']},
     'agents-list-view': {'min': chrome['agentsMinHeight']},
     'agent-history-view': {'min': chrome['historyMinHeight']},
+    **{name: {'min': chrome['servicesMinHeight']} for name in ['services-top','services-middle','services-bottom']},
 }
 # These node declarations are inline JSON; touch only geometry-owned properties.
 for name, fields in layout_fields.items():

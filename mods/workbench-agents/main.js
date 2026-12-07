@@ -1,12 +1,17 @@
 import { View, div, svg, image } from "gpui-kit";
 import { RADIUS, WORKSPACE, CHROME } from "./geometry.js";
 import { frostedSelection } from "./selection.js";
-import { h_flex, v_flex, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
+import { h_flex, v_flex, VirtualListScrollHandle, ScrollHandle, Popup } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, layout, theme, shared, setShared,
   run, props, nextCommand, checking, exec, appHome, notify, window, settings, machines } from "herdr";
 import { agentRows, agentTabs, projectGroups, withProjects, closeAction, STATES, findNode } from "./model.js";
 import { createServices } from "./services.js";
-import { stackSummary } from "./services-model.js";
+import { stackSummary, serviceBlocks } from "./services-model.js";
+import { SERVICES_ORDER, serviceScope, orderedServiceProjects } from "./services-order.js";
+import { ServicesSort } from "./services-sort.js";
+import { PLACEMENT_KEY, DRAG_KEY, SNAPSHOT_KEY, LINES_KEY, RAIL_ICON, placement, placementCommands, servicesVisible,
+  moved, columnBounds, BlockDrag, settleWeights } from "./services-placement.js";
+import { TAB_MOTION } from "./tab-drag.js";
 import { createAgentActions, FOLLOW_UP_ICON } from "./agent-actions.js";
 import { createContextMenu } from "./context-menu.js";
 import { createHistory } from "./history.js";
@@ -32,12 +37,21 @@ const SERVICE_STATES = {
   unhealthy:{label:"Unhealthy", color:"blocked"},
 };
 const PHASES = {preparing:"Preparing", switching:"Switching to", recovering:"Restoring after", failed:"Failed", stopped:"Stopped", ready:"Preview"};
+// The cards stay until their settle spring has come to rest.
+const LANDING_MS = TAB_MOTION.settle.response + 120;
+// Services rows for a drag card: project headings, then groups with their counts.
+const servicesPreviewLines = projects => projects.flatMap(p => [{heading:true, text:p.name},
+  ...p.members.flatMap(b => b.plain ? b.members.map(s => ({text:s.label})) : [{text:b.name, meta:b.group ? `${b.running}/${b.total}` : ""}])]).slice(0, 14);
 const agentIcon = (size=20) => svg("mods/workbench-agents/agent.svg").size(size);
 const servicesIcon = (size=20) => svg("mods/workbench-agents/services.svg").size(size);
 
 export default class WorkbenchAgents extends View {
   init(input, cx) {
-    this.role = (input || props() || {}).role || "panel";
+    const given = input || props() || {};
+    this.role = given.role || "panel";
+    // A Services view in the Agents column names its spot; the rail page has none.
+    this.spot = this.role === "services" ? given.placement || null : null;
+    if (this.role === "services" || this.role === "rail") this.dragFocus = cx.focus_handle();
     if (this.role === "history") {
       this.history = createHistory({request:historyRequest});
       this.historyScroll = VirtualListScrollHandle.new();
@@ -48,6 +62,12 @@ export default class WorkbenchAgents extends View {
     if (this.role === "services" || this.role === "rail") this.services = createServices({exec, helper:HERDR_RUN()});
     if (this.role === "services") {
       this.expanded = new Set(); this.revealed = new Set(); this.serviceBusy = null; this.serviceError = null;
+      this.collapsed = new Set(); this.copied = null;
+      this.serviceSort = new ServicesSort({
+        read:scope => shared(SERVICES_ORDER)?.[scope],
+        write:(scope, order) => { if (!checking()) setShared(SERVICES_ORDER, {...(shared(SERVICES_ORDER) || {}), [scope]:order}); },
+        visible:() => this.servicesShown(), blocked:() => Boolean(shared(DRAG_KEY) || this.serviceBusy),
+      }, cx);
     }
     if (this.role === "panel") {
       this.menu = null; this.menuFocus = cx.focus_handle(); this.contextMenu = createContextMenu(WORKSPACE.outerInset);
@@ -66,8 +86,13 @@ export default class WorkbenchAgents extends View {
     if (this.role === "rail") this.handled = Object.fromEntries(
       Object.entries(shared(PREVIEW_REQUESTS) || {}).map(([project, request]) => [project, request.at]));
     if (this.role === "services") {
-      this.scan(cx);
-      cx.timer.every(SCAN_MS, cx => { if (this.isOpen("services") && window()?.active !== false) this.scan(cx); });
+      // Only the visible Services view scans; the others stay idle.
+      cx.timer.every(SCAN_MS, cx => { if (this.servicesShown() && window()?.active !== false) this.scan(cx); });
+    }
+    if (this.role === "rail") {
+      // A drag cannot outlive a reload; the saved placement decides the layout.
+      if (shared(DRAG_KEY)) setShared(DRAG_KEY, null);
+      this.applyPlacement(shared(PLACEMENT_KEY));
     }
     if (!["rail", "services", "history"].includes(this.role)) return;
     cx.spawn(async cx => {
@@ -84,7 +109,8 @@ export default class WorkbenchAgents extends View {
   railCommand(command, cx) {
     if (command === "follow-worktree") this.followWorktree(cx);
     else if (command === "toggle") this.toggle("agents");
-    else if (command === "services") this.toggle("services");
+    else if (command === "services") this.placed() ? this.show("agents", true) : this.toggle("services");
+    else if (/^services-dock-(rail|top|middle|bottom)$/.test(command)) this.setPlacement(command.slice(14));
     else if (command === "show" || command === "hide") this.show("agents", command === "show");
     else if (/^open-\d+$/.test(command)) {
       const row = this.rows()[Number(command.slice(5))-1];
@@ -110,6 +136,10 @@ export default class WorkbenchAgents extends View {
       const row = this.serviceRows()[Number(command.slice(15))-1];
       if (row?.managed) this.expanded.has(row.key) ? this.expanded.delete(row.key) : this.expanded.add(row.key);
     }
+    else if (/^toggle-block-\d+$/.test(command)) {
+      const block = this.serviceBlocks().flatMap(p => p.blocks)[Number(command.slice(13))-1];
+      if (block) this.collapsed.has(block.id) ? this.collapsed.delete(block.id) : this.collapsed.add(block.id);
+    }
   }
 
   historyCommand(command, cx) {
@@ -134,7 +164,16 @@ export default class WorkbenchAgents extends View {
 
   serviceRows() { return this.services.rows(this.serviceState()); }
 
-  scan(cx) { cx.spawn(async cx => { await this.services.scan(); cx.notify(); }); }
+  serviceBlocks() { return orderedServiceProjects(serviceBlocks(this.serviceRows(), this.services.stacks()), shared(SERVICES_ORDER) || {}); }
+
+  // "Copied" shows until the first refresh at least a second later.
+  scan(cx) {
+    cx.spawn(async cx => {
+      await this.services.scan();
+      if (this.copied && Date.now() - this.copied.at > 1000) this.copied = null;
+      cx.notify();
+    });
+  }
 
   // Worktree selections arrive as captured requests, one per project. Each is
   // handed to herdr-run, which serializes them and drops superseded ones; a
@@ -193,6 +232,169 @@ export default class WorkbenchAgents extends View {
     run("layout.show", {id:PANEL});
   }
   toggle(panel) { this.show(panel, !this.isOpen(panel)); }
+
+  // Services placement: the rail page or a spot in the Agents column.
+  placed() { return placement(shared(PLACEMENT_KEY)) !== "rail"; }
+  servicesShown() { return servicesVisible(shared(PLACEMENT_KEY), layout(), this.spot); }
+  applyPlacement(value) { for (const [command, args] of placementCommands(value, layout())) run(command, args); }
+  setPlacement(value, weights = []) {
+    if (checking()) return;
+    this.clearServicesDrag();
+    setShared(PLACEMENT_KEY, placement(value));
+    this.applyPlacement(value);
+    for (const {id, weight} of weights) run("layout.resize", {id, weight});
+  }
+  clearServicesDrag() {
+    if (checking()) return;
+    if (shared(DRAG_KEY)) setShared(DRAG_KEY, null);
+    if (shared(SNAPSHOT_KEY)) setShared(SNAPSHOT_KEY, null);
+  }
+
+  // Moving Services works like moving agent rows: the block follows the
+  // pointer and its neighbours glide aside (TabDrag + tabMotion), here as cards
+  // over the Agents column. The rail owns every drag: it sees the whole
+  // window's pointer, draws the cards in one layer and applies the drop. A
+  // docked view's header only reports its press; each block publishes its box
+  // and top rows once (SNAPSHOT_KEY) so the cards look like the real blocks.
+  pressServices(event, cx) {
+    this.servicesPress = {position:event.position, from:"rail", grab:{x:24, y:18}, at:Date.now(), focus:focused()};
+    this.servicesDragged = false;
+    cx.stop_propagation();
+  }
+
+  // A docked view's header press, handed to the rail through shared state.
+  pressDocked(event, cx) {
+    if (checking()) return;
+    const zoom = settings().zoom || 1, inset = WORKSPACE.outerInset;
+    setShared(DRAG_KEY, {from:this.spot, phase:"pressed", at:Date.now(), start:event.position,
+      grab:{x:(event.local_position?.x || 0) / zoom + inset, y:(event.local_position?.y || 0) / zoom + inset}});
+    cx.stop_propagation();
+  }
+
+  servicesPointer(event, cx) {
+    const drag = shared(DRAG_KEY);
+    if (!this.servicesPress && drag?.phase === "pressed" && event.pressed_button === "left")
+      this.servicesPress = {position:drag.start, from:drag.from, grab:drag.grab, at:drag.at, focus:focused()};
+    const press = this.servicesPress;
+    if (!press) {
+      // A drag whose press never reached the rail ends at the first move without the button.
+      if (drag && event.pressed_button !== "left") this.clearServicesDrag();
+      return;
+    }
+    if (event.pressed_button !== "left") { this.cancelServicesDrag(cx); return; }
+    this.railBox = event.bounds;
+    const zoom = settings().zoom || 1;
+    if (!this.blockDrag) {
+      if (!moved(press.position, event.position, zoom)) return;
+      if (drag?.phase !== "active" || drag.at !== press.at) {
+        setShared(DRAG_KEY, {from:press.from, phase:"active", at:press.at});
+        if (press.from === "rail") this.show("agents", true);
+        this.servicesDragged = true;
+        this.dragFocus.focus();
+      }
+      const snapshot = shared(SNAPSHOT_KEY), cards = snapshot?.at === press.at ? snapshot.cards : {};
+      // Wait for the blocks' boxes; they arrive with the next pointer move.
+      if (!cards.agents || !cards.messages || (press.from !== "rail" && !cards.services)) return;
+      const real = Object.fromEntries(Object.entries(cards).map(([id, card]) => [id, card.bounds.height]));
+      this.blockDrag = new BlockDrag({from:press.from, start:press.position, grab:press.grab, zoom,
+        column:columnBounds(cards), real, rail:event.bounds, gap:0,
+        iconTop:WORKSPACE.outerInset + RAIL_ICON.height + RAIL_ICON.gap, servicesHeight:shared(KEY + "services-height")});
+      this.previewContent = {...cards, services:cards.services || {title:"Services", lines:shared(LINES_KEY) || []}};
+    }
+    this.blockDrag.rail = event.bounds;
+    this.blockDrag.update(event.position);
+    cx.notify();
+  }
+
+  servicesRelease(cx) {
+    const press = this.servicesPress, drag = this.blockDrag;
+    if (!press) { if (shared(DRAG_KEY)?.phase === "pressed") this.clearServicesDrag(); return; }
+    if (!drag?.active) { this.cancelServicesDrag(cx); return; }
+    const target = drag.target(), lands = target && target !== press.from ? target : press.from;
+    this.settleServicesDrag(lands, cx);
+  }
+
+  cancelServicesDrag(cx) {
+    if (this.blockDrag?.active) { this.settleServicesDrag(this.servicesPress.from, cx); return; }
+    this.endServicesDrag(cx);
+  }
+
+  // The cards settle where the block lands (or back where it was), the layout
+  // switches underneath with matching sizes, then the cards go away.
+  settleServicesDrag(lands, cx) {
+    const drag = this.blockDrag, from = this.servicesPress.from, cards = drag.frame(lands);
+    this.servicesLanding = {cards, column:drag.column, rail:drag.rail, content:this.previewContent};
+    const services = cards.find(card => card.id === "services");
+    if (!services.icon) setShared(KEY + "services-height", Math.round(services.height));
+    if (lands !== from) this.setPlacement(lands, settleWeights(cards, lands));
+    this.endServicesDrag(cx);
+    const landing = this.servicesLanding;
+    cx.spawn(async cx => {
+      await cx.sleep(LANDING_MS);
+      if (this.servicesLanding === landing) { this.servicesLanding = null; cx.notify(); }
+    });
+  }
+
+  endServicesDrag(cx) {
+    const press = this.servicesPress;
+    this.servicesPress = null; this.blockDrag = null;
+    this.clearServicesDrag();
+    if (press?.focus?.pane && this.dragFocus.is_focused()) run("pane.focus", {pane:press.focus.pane});
+    cx.notify();
+  }
+
+  // Each block's view publishes its box and top rows once per drag.
+  previewSource(element, id, content) {
+    return div().id(`services-preview-source-${id}`).relative().size_full().child(element)
+      .on_window_mouse_move(event => {
+        const drag = shared(DRAG_KEY), snapshot = shared(SNAPSHOT_KEY);
+        if (checking() || drag?.phase !== "active" || !event.bounds) return;
+        const cards = snapshot?.at === drag.at ? snapshot.cards : {};
+        if (cards[id]) return;
+        setShared(SNAPSHOT_KEY, {at:drag.at, cards:{...cards, [id]:{bounds:event.bounds, ...content()}}});
+      });
+  }
+
+  // Your messages as shown now: its header and the rows at the top of the view.
+  historyPreview() {
+    const rows = this.history.state.rows, first = Math.max(0, Math.floor(this.historyScroll.offset().y / CHROME.historyRowHeight));
+    const time = created => { const d = new Date(created); return `${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`; };
+    return {title:"Your messages", lines:rows.slice(first, first + 14).map(row => ({text:row.text || "Attachment", meta:row.created ? time(row.created) : ""}))};
+  }
+
+  // One card: the block's frame, its header and first rows, as it looks.
+  previewCard(card, content, t) {
+    const lines = content?.lines || [];
+    return v_flex().size_full().p(WORKSPACE.outerInset).bg(t.canvas)
+      .child(v_flex().flex_1().min_h(0).rounded(RADIUS.panel).overflow_hidden().bg(t.background)
+        .when(card.held, e => e.shadow_lg())
+        .when(card.icon, e => e.items_center().justify_center().child(servicesIcon().text_color(t.foreground)))
+        .when(!card.icon && Boolean(content?.title), e => e.child(h_flex().h(card.id === "services" ? 30 : 34).flex_none().px(8).gap(6).items_center()
+          .when(card.id === "services", e => e.child(servicesIcon(14).flex_none().text_color(t.muted)))
+          .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(t.foreground).child(content.title))))
+        .when(!card.icon, e => e.child(v_flex().px(6).pt(card.id === "agents" ? 4 : 0).gap(0)
+          .children(lines.slice(0, 14).map((line, index) => line.heading
+            ? h_flex().id(`preview-${card.id}-${index}`).h(26).flex_none().px(8).items_center().mt(index ? 8 : 0)
+              .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.muted).child(line.text))
+            : h_flex().id(`preview-${card.id}-${index}`).h(CHROME.historyRowHeight).flex_none().px(8).gap(8).items_center()
+              .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(line.text))
+              .when(Boolean(line.meta), e => e.child(div().flex_none().text_size(11).text_color(t.dim).child(line.meta))))))));
+  }
+
+  // The cards, in a layer over the Agents column and the rail.
+  servicesPreview() {
+    const state = this.servicesLanding || (this.blockDrag?.active ? {cards:this.blockDrag.frame(), column:this.blockDrag.column,
+      rail:this.blockDrag.rail, content:this.previewContent} : null);
+    if (!state || !this.railBox) return null;
+    const t = theme(), zoom = settings().zoom || 1, {column, rail} = state;
+    const box = div().id("services-preview").relative().w((rail.x + rail.width - column.x) / zoom).h(column.height / zoom)
+      .child(div().absolute().left(0).top(0).w(column.width / zoom).h(column.height / zoom).bg(t.canvas))
+      .children([...state.cards].sort((a, b) => a.held - b.held).map(card => tabMotion({id:`services-preview-${card.id}`,
+        left:card.left, top:card.top, width:card.width, height:card.height, held:card.held, resize:true,
+        child:this.previewCard(card, state.content[card.id], t)})));
+    return Popup.new("services-preview-layer", div().w(0).h(0)).anchor("top_left").absolute()
+      .left((column.x - this.railBox.x) / zoom).top((column.y - this.railBox.y) / zoom).w(0).h(0).content(box);
+  }
 
   open(row) {
     // Re-read: a displayed row can outlive its process or move to another tab.
@@ -339,11 +541,25 @@ export default class WorkbenchAgents extends View {
   }
 
   rail(rows) {
-    const t = theme();
+    const t = theme(), placed = this.placed(), lifted = Boolean(this.blockDrag?.active || this.servicesLanding);
     const summary = STATES.map(s => `${rows.filter(a => a.status === s.id).length} ${s.label.toLowerCase()}`).join(" · ");
-    return v_flex().id("agents-rail").size_full().pt(WORKSPACE.outerInset).pb(6).gap(6).items_center().rounded(RADIUS.panel).bg(t.canvas)
+    // While its card is lifted, the icon itself is hidden: the card is the icon.
+    const services = this.railButton("toggle-services", this.isOpen("services"),
+      "Services · Running in open projects\nDrag into the Agents panel to keep it there",
+      () => { if (this.servicesDragged) this.servicesDragged = false; else this.toggle("services"); }, servicesIcon())
+      .on_mouse_down("left", (event, cx) => this.pressServices(event, cx))
+      .when(lifted, e => e.opacity(0));
+    const preview = this.servicesPreview();
+    return v_flex().id("agents-rail").relative().size_full().pt(WORKSPACE.outerInset).pb(6).gap(RAIL_ICON.gap).items_center()
+      .rounded(RADIUS.panel).bg(t.canvas).track_focus(this.dragFocus)
+      .on_window_mouse_move((event, cx) => this.servicesPointer(event, cx))
+      .on_window_mouse_up("left", (_event, cx) => this.servicesRelease(cx))
+      .on_key_down((event, cx) => {
+        if (event.key === "escape" && this.blockDrag?.active) { cx.stop_propagation(); this.cancelServicesDrag(cx); }
+      })
       .child(this.railButton("toggle-agents", this.isOpen("agents"), `Agents · Open projects\n${summary}`, () => this.toggle("agents"), agentIcon()))
-      .child(this.railButton("toggle-services", this.isOpen("services"), "Services · Running in open projects", () => this.toggle("services"), servicesIcon()));
+      .when(!placed || lifted, e => e.child(services))
+      .when(Boolean(preview), e => e.child(preview));
   }
 
   row(a) {
@@ -385,8 +601,8 @@ export default class WorkbenchAgents extends View {
       .children(this.actions.itemsFor(a).map(item => this.menuItem(a, item, t)));
   }
 
-  serviceRow(s) {
-    if (s.managed) return this.managedRow(s);
+  serviceRow(s, onPress = null) {
+    if (s.managed) return this.managedRow(s, onPress);
     const t = theme();
     const secondary = [s.program, s.branch].filter(Boolean).join(" · ");
     return h_flex().id(`service-${s.key}`).h(30).flex_none().px(8).gap(8).items_center().rounded(RADIUS.control)
@@ -410,13 +626,14 @@ export default class WorkbenchAgents extends View {
     return div().id(id).h(22).px(8).flex_none().flex().items_center().rounded(RADIUS.control)
       .text_size(11).text_color(t.muted).cursor_pointer().hover(e => e.bg(t.hover).text_color(t.foreground))
       .when(Boolean(tip), e => e.tooltip(tip))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(label);
   }
 
   // Stack header: what is happening. Servers start/stop individually (row
   // actions) on the checkout selected for their repository in Worktrees.
   stackHeader(group) {
-    const t = theme(), stack = group.stack, root = group.members[0].root;
+    const t = theme(), stack = group.stack, root = stack.project;
     const s = stackSummary(stack, null), busy = s.busy || this.serviceBusy === "stack:" + stack.key;
     const live = stack.services.some(v => v.state !== "stopped");
     const text = s.busy ? `${PHASES[s.phase]} ${s.target}` : s.phase === "failed" ? "Failed" : live ? "Running" : "Stopped";
@@ -427,22 +644,85 @@ export default class WorkbenchAgents extends View {
         cx => this.serviceAction("stack:" + stack.key, () => this.services.down(root), cx))));
   }
 
-  // herdr-run services: click expands details; ports still open directly.
-  managedRow(s) {
+  // A server's name. Once it is ready only the text is a link to its address;
+  // the rest of the row still folds. Otherwise it is plain text that folds too.
+  serviceName(id, text, url, medium = false) {
+    const t = theme();
+    const label = div().id(id).min_w(0).flex_shrink(1).truncate().text_size(12).text_color(t.foreground)
+      .when(medium, e => e.font_medium())
+      .when(Boolean(url), e => e.cursor_pointer().tooltip(`Open ${url}`).hover(e => e.text_color(t.accent).underline())
+        .on_click((_e, cx) => { cx.stop_propagation(); if (!this.serviceSort?.dragged) this.openService(url, cx); }))
+      .child(text);
+    return h_flex().flex_1().min_w(0).items_center().child(label);
+  }
+
+  // One application's servers: click folds; a group acts on all its servers.
+  // A group of one server opens it from its name, like the server's own row.
+  serviceBlock(b, projectId, onPress = null) {
+    if (b.plain) return v_flex().id(`service-block-box-${b.id}`).flex_none().pb(4)
+      .child(this.serviceRow(b.members[0], onPress));
+    const t = theme(), open = !this.collapsed.has(b.id), busy = this.serviceBusy === b.id;
+    const single = b.group && b.total === 1 && b.members.length === 1 ? b.members[0].urls?.[0] : null;
+    const act = (label, action) => this.smallButton(`${b.id}-${action}`, label,
+      cx => this.serviceAction(b.id, () => this.services.group(action, b.root, b.group), cx));
+    const header = h_flex().id(`service-block-${b.id}`).h(CHROME.servicesRowHeight).flex_none()
+      .px(CHROME.servicesRowPaddingX).gap(CHROME.servicesRowGap).items_center()
+      .rounded(RADIUS.control).cursor_pointer().hover(e => e.bg(t.hover))
+      .when(Boolean(onPress), e => e.on_mouse_down("left", onPress))
+      .on_click((_e, cx) => {
+        if (onPress && this.serviceSort.dragged) return;
+        open ? this.collapsed.add(b.id) : this.collapsed.delete(b.id); cx.notify();
+      })
+      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(CHROME.servicesChevronSize).flex_none().text_color(t.muted))
+      .child(this.serviceName(`service-block-name-${b.id}`, b.name, single, true))
+      .when(Boolean(b.group), e => e.child(div().flex_none().text_size(10).text_color(t.dim)
+        .tooltip(`${b.running} of ${b.total} servers running`).child(`${b.running}/${b.total}`)))
+      .when(busy, e => e.child(svg("mods/workspace-chrome/spinner.svg").size(11).text_color(t.muted).spin(900)))
+      .when(Boolean(b.group) && !busy, e => e
+        .when(b.stopped > 0, e => e.child(act("Start", "up")))
+        .when(b.running > 0, e => e.child(act("Restart", "restart")).child(act("Stop", "down"))));
+    return v_flex().id(`service-block-box-${b.id}`).flex_none().gap(1).pb(4).child(header)
+      .when(open, e => e.child(v_flex().id(`service-block-members-${b.id}`).pl(8).gap(1)
+        .when(Boolean(b.group), e => e.child(this.serviceSort.strip(serviceScope(projectId, b.id),
+          b.members.map(row => ({id:row.key, row})), (item, press) => this.serviceRow(item.row, press))))
+        .when(!b.group, e => e.children(b.members.map(s => this.serviceRow(s))))));
+  }
+
+  serviceProjectStrip(project) {
+    return v_flex().flex_none().w_full()
+      .child(this.serviceSort.strip(serviceScope(project.id), project.members.filter(b => b.id !== 'detected'),
+        (block, press) => this.serviceBlock(block, project.id, press)))
+      .children(project.members.filter(b => b.id === 'detected').map(b => this.serviceBlock(b, project.id)));
+  }
+
+  // herdr-run services: click expands details, including the port to open or copy.
+  managedRow(s, onPress = null) {
     const t = theme(), open = this.expanded.has(s.key), busy = this.serviceBusy === s.key;
     const status = SERVICE_STATES[s.state] || SERVICE_STATES.stopped;
     const toggle = cx => { open ? this.expanded.delete(s.key) : this.expanded.add(s.key); cx.notify(); };
-    const header = h_flex().id(`service-${s.key}`).h(30).flex_none().px(8).gap(8).items_center().rounded(RADIUS.control)
+    const header = h_flex().id(`service-${s.key}`).h(CHROME.servicesRowHeight).flex_none()
+      .px(CHROME.servicesRowPaddingX).gap(CHROME.servicesRowGap).items_center().rounded(RADIUS.control)
       .bg(open ? t.selected : t.background).hover(e => e.bg(open ? t.selected : t.hover)).cursor_pointer()
-      .tooltip(`${s.label}\n${s.cwd || ""}`).on_click((_e, cx) => toggle(cx))
-      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(14).flex_none().text_color(t.muted))
-      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(s.label))
+      .tooltip(`${s.label}\n${s.cwd || ""}`)
+      .when(Boolean(onPress), e => e.on_mouse_down("left", onPress))
+      .on_click((_e, cx) => { if (!this.serviceSort?.dragged) toggle(cx); })
+      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(CHROME.servicesChevronSize).flex_none().text_color(t.muted))
+      .child(this.serviceName(`service-${s.key}-name`, s.label, s.state === "ready" ? s.urls?.[0] : null))
       .when(Boolean(s.branch), e => e.child(div().max_w(110).flex_none().truncate().text_size(11).text_color(t.dim).child(s.branch)))
       .when(busy || s.state === "starting", e => e.child(div().flex_none().tooltip(busy ? "Working…" : status.label)
         .child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.muted).spin(900))))
-      .when(!busy && Boolean(status.color), e => e.child(div().flex_none().text_size(11).text_color(t[status.color]).child(status.label)))
-      .children(this.portLinks(s, t));
+      .when(!busy && Boolean(status.color), e => e.child(div().flex_none().text_size(11).text_color(t[status.color]).child(status.label)));
     if (!open) return header;
+    const copied = this.copied?.key === s.key;
+    const port = h_flex().id(`service-${s.key}-port`).min_h(22).px(6).gap(8).items_center().rounded(RADIUS.control)
+      .child(div().w(84).flex_none().truncate().text_size(11).text_color(t.dim).child("Port"))
+      .child(div().id(`service-${s.key}-port-link`).flex_none().px(5).rounded(RADIUS.control).cursor_pointer()
+        .text_size(11).text_color(t.accent).hover(e => e.bg(t.selected)).tooltip(`Open ${s.url}`)
+        .on_click((_e, cx) => { cx.stop_propagation(); this.openService(s.url, cx); }).child(`:${s.port}`))
+      .child(div().flex_1())
+      .child(this.smallButton(`service-${s.key}-copy`, copied ? "Copied" : "Copy", cx => {
+        cx.write_to_clipboard(s.url); this.copied = {key:s.key, at:Date.now()}; cx.notify();
+      }, `Copy ${s.url}`));
     const detail = (id, key, value, copied, extra = null) => h_flex().id(id).min_h(22).px(6).gap(8).items_center().rounded(RADIUS.control)
       .cursor_pointer().hover(e => e.bg(t.hover)).tooltip("Click to copy").on_click((_e, cx) => cx.write_to_clipboard(copied))
       .child(div().w(84).flex_none().truncate().text_size(11).text_color(t.dim).child(key))
@@ -453,6 +733,7 @@ export default class WorkbenchAgents extends View {
         .when(Boolean(s.error), e => e.child(div().id(`service-${s.key}-error`).px(6).py(2).text_size(11)
           .text_color(t.blocked).truncate().tooltip(s.error).child(s.error.split("\n")[0])))
         .when(Boolean(s.cwd), e => e.child(detail(`service-${s.key}-checkout`, "Checkout", s.checkout, s.cwd)))
+        .child(port)
         .children(s.details.map(({label, value, secret}) => {
           const id = s.key + "/" + label, shown = !secret || this.revealed.has(id);
           return detail(`service-${s.key}-detail-${label}`, label, shown ? value : "••••••••", value,
@@ -470,12 +751,24 @@ export default class WorkbenchAgents extends View {
               cx => this.serviceAction(s.key, () => this.services.restart(s.root, s.name), cx))))));
   }
 
+  // Drag the docked Services header to another spot or the rail.
+  servicesHeader() {
+    const t = theme();
+    return h_flex().id(`services-header-${this.spot}`).h(30).flex_none().px(8).gap(6).items_center()
+      .cursor_grab().tooltip("Drag to move Services: another spot here, or back to the rail")
+      .on_mouse_down("left", (event, cx) => this.pressDocked(event, cx))
+      .child(servicesIcon(14).flex_none().text_color(t.muted))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(t.foreground).child("Services"));
+  }
+
   // Shared rounded list surface for both right-side panels.
-  listPanel(id, listId, groupPrefix, empty, groups, renderRow, footer = null, groupAction = null, notice = null) {
+  listPanel(id, listId, groupPrefix, empty, groups, renderRow, footer = null, groupAction = null, notice = null, header = null) {
     const t = theme();
     return v_flex().id(id).size_full().min_h(0).p(WORKSPACE.outerInset).bg(t.canvas)
       .child(v_flex().flex_1().min_h(0).rounded(RADIUS.panel).overflow_hidden().bg(t.background)
+        .when(Boolean(header), e => e.child(header))
         .child(v_flex().id(listId).flex_1().min_h(0).px(6).pt(4).pb(8).overflow_y_scrollbar()
+          .when(this.role==='services', e => this.serviceSort.viewportElement(e))
           .when(this.role==='panel',e=>e.track_scroll(this.agentScroll)
             .on_window_mouse_move((event,cx)=>this.updateDrag(event,cx))
             .on_window_mouse_up('left',(event,cx)=>this.finishDrag(event,cx))
@@ -488,7 +781,8 @@ export default class WorkbenchAgents extends View {
               .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.muted).child(group.name))
               .when(Boolean(group.machine), e=>e.child(div().max_w(90).truncate().text_size(10).text_color(t.dim).child(group.machine)))
               .when(Boolean(groupAction && group.project), e=>e.child(groupAction(group))),
-            ...(this.role==='panel'?[this.agentStrip(group,renderRow)]:group.members.map(renderRow)),
+            ...(this.role==='panel'?[this.agentStrip(group,renderRow)]:this.role==='services'
+              ?[this.serviceProjectStrip(group)]:group.members.map(renderRow)),
           ])))
         .when(Boolean(footer), e => e.child(div().px(14).py(6).text_size(11).text_color(t.ansi1).truncate().tooltip(footer).child(footer))));
   }
@@ -593,6 +887,7 @@ export default class WorkbenchAgents extends View {
 
   close() {
     this.drag = null; this.historyRetry?.cancel();
+    this.serviceSort?.close();
     this.agentScroll?.release();
     this.menuFocus?.release?.();
     this.historyClosed = true; this.historyWatchGeneration++;
@@ -608,19 +903,31 @@ export default class WorkbenchAgents extends View {
           messages:s.rows.length, loading:s.loading, error:s.error, selected:s.selected, more:Boolean(s.cursor)};
         if (JSON.stringify(shared(KEY + "history-context")) !== JSON.stringify(context)) setShared(KEY + "history-context",context);
       }
-      return historyView({state:this.history.state, scroll:this.historyScroll,
+      return this.previewSource(historyView({state:this.history.state, scroll:this.historyScroll,
         more:cx => { if (!this.history.state.loading) this.refreshHistory(cx,true); },
-        navigate:(id,cx) => this.jumpHistory(id,cx)}, theme());
+        navigate:(id,cx) => this.jumpHistory(id,cx)}, theme()), "messages", () => this.historyPreview());
     }
     if (this.role === "services") {
-      // A group with a preview stack shows its header controls; `project` enables them in listPanel.
+      // Projects list their blocks; `project` enables the stack's header controls.
       const stacks = new Map(this.services.stacks().map(s => [s.key, s]));
-      const groups = projectGroups(this.serviceRows()).map(g => {
-        const stack = stacks.get(g.members.find(m => m.managed)?.stack);
-        return {...g, stack, project:Boolean(stack)};
+      const groups = this.serviceBlocks().map(p => {
+        const stack = stacks.get(p.members.find(m => m.managed)?.stack);
+        return {...p, stack, project:Boolean(stack), rows:p.members, members:p.blocks};
       });
-      return this.listPanel("global-services", "services-list", "service-project", "No services running in open projects",
-        groups, s => this.serviceRow(s), this.serviceError || this.openError || this.services.error, g => this.stackHeader(g));
+      this.serviceSort.sync(groups.flatMap(p => [
+        {key:serviceScope(p.id), ids:p.members.filter(b => b.id !== 'detected').map(b => b.id)},
+        ...p.members.filter(b => b.group && !this.collapsed.has(b.id))
+          .map(b => ({key:serviceScope(p.id, b.id), ids:b.members.map(s => s.key)})),
+      ]), cx);
+      // The first scan happens once this view is on screen.
+      if (!this.scanned && !checking() && this.servicesShown()) { this.scanned = true; this.scan(cx); }
+      const lines = servicesPreviewLines(groups);
+      // The rail's own drag needs these rows when Services is not on screen.
+      if (!checking() && this.servicesShown() && JSON.stringify(shared(LINES_KEY)) !== JSON.stringify(lines)) setShared(LINES_KEY, lines);
+      const panel = this.listPanel("global-services", "services-list", "service-project", "No services running in open projects",
+        groups, null, this.serviceError || this.openError || this.services.error, g => this.stackHeader(g),
+        null, this.spot ? this.servicesHeader() : null);
+      return this.spot ? this.previewSource(panel, "services", () => ({title:"Services", lines})) : panel;
     }
     const rows = this.rows();
     if (this.role === "rail" && !checking()) {
@@ -647,11 +954,12 @@ export default class WorkbenchAgents extends View {
       connections.some(m=>m.layout==='unavailable')?'Some machines are unavailable':null;
     // A menu whose terminal has gone is dropped rather than retargeted.
     if (this.menu && !rows.some(a => a.address === this.menu)) this.menu = null;
-    return this.listPanel("global-agents", "agents-list", "agent-project", "No open projects", groups, a => this.withMenu(a, this.row(a)), null,
+    const preview = () => ({title:null, lines:groups.flatMap(g => [{heading:true, text:g.name}, ...g.members.map(a => ({text:a.title}))])});
+    return this.previewSource(this.listPanel("global-agents", "agents-list", "agent-project", "No open projects", groups, a => this.withMenu(a, this.row(a)), null,
       group => this.iconButton(`new-terminal-${group.id}`, "+", `New terminal in ${group.name}`, () => this.newTerminal(group.id)), notice)
       .relative().on_mouse_down("right", (event, cx) => this.contextMenu.position(event, cx))
       .track_focus(this.menuFocus)
       .on_key_down((event,cx) => { if (event.key === "escape" && this.drag) { this.cancelDrag(cx); cx.stop_propagation(); } })
-      .child(this.contextMenu.layer("agent-menu-popup", this.agentMenu(rows.find(a => a.address === this.menu))));
+      .child(this.contextMenu.layer("agent-menu-popup", this.agentMenu(rows.find(a => a.address === this.menu)))), "agents", preview);
   }
 }

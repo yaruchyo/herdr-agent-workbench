@@ -35,7 +35,7 @@ Services panel ← runner status + discovered unmanaged listeners
 | `system.py` | hc adapter, process/listener snapshot, HTTP, preparation subprocesses |
 | `hc` | Persistent terminal and process lifetime |
 | `services.js` | CLI transport for Services and captured worktree-follow requests |
-| Services model/view | Grouping, selected-versus-preview state, details and controls |
+| Services model/view | Project/group blocks, selected-versus-preview state, details and controls |
 
 Keep this division. The current implementation uses neither process-compose nor
 Docker as its service supervisor. Adding a second lifecycle manager is not a
@@ -115,6 +115,34 @@ services and their folders). A target that omits a service stops it.
 6. Activation (stack.py) is unchanged: prepare, compare run specs, keep healthy
    unchanged runs, stop/launch changed ones, health-check, recover on failure,
    reject stale generations; Stop never triggers a rollback restart.
+7. Groups: `Service.group` is display/selection metadata only, excluded from
+   the run spec, so regrouping never restarts. `Recipe.members(group)` resolves
+   names (case-insensitive, one registration); `--group` then reuses the same
+   `up`/`down` paths. `Previews.restart_group` is one activation: running
+   members are passed as `force` (True, one name or a set of names), stopped
+   members join the target, other running services stay unchanged.
+
+## Services panel blocks
+
+`services-model.js:serviceRows` drops managed services that are stopped without
+an error, so a stop removes the row on the next scan. `serviceBlocks` splits each
+project into one block per group (counts include the stack's hidden stopped
+members, which enable Start), the ungrouped services of each registration
+(`plain`: drawn as rows directly under the project, no header) and detected
+listeners last. The view folds blocks in memory (`collapsed`) and shows the port
+inside expanded rows with Copy. A ready server's name (and a one-server group's
+name) opens its URL; the chevron folds.
+
+`services-order.js` applies `agent-workbench.services-order`: one scope per
+displayed project and one per group. Standalone servers have individual
+`service:STACK/NAME` identities. Reordering visible entries retains hidden
+entries' saved slots so stopped services and groups return in place.
+`services-sort.js` renders nested retained `tabMotion` strips using the existing
+vertical `TabDrag` targets; natural measurements include expanded rows and
+groups. The scroll viewport owns pointer/release/Escape handling. Size,
+membership, zoom or visibility changes cancel stale drags. Presentation order
+is saved through `setShared`; registrations and lifecycle do not participate.
+Detected listeners stay after registered entries.
 
 ## Readiness and status
 

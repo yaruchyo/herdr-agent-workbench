@@ -25,10 +25,22 @@ right. Git history and worktrees occupy the same lower dock as terminals.
   Minimum heights are 120/140 px; history rows are 30 px with a truncated preview
   and right-aligned time on the same line. The entire row jumps to its message.
   The Services icon selects the other child of the same outer right-panel stack.
+  Dragging that icon into the Agents panel docks Services in one of three hidden
+  layout blocks (`services-top`, `services-middle`, `services-bottom`) around the
+  joined Agents/messages pair and removes the icon; dragging the docked header
+  moves it again or back onto the rail.
   Locally registered servers (`herdr-run register`) show state, branch and
-  phase with Stop all; rows expand to checkout, logins (masked passwords),
-  Start/Stop, Logs and Restart. Selecting a worktree moves the running servers
-  of its repositories there; others keep running.
+  phase with Stop all. Inside each project, servers sit in foldable blocks per
+  registered `--group` (count, Start/Restart/Stop for the whole group);
+  ungrouped servers are plain rows; detected listeners come last. A ready
+  server's name opens its URL; the chevron unfolds. Rows expand to checkout, port
+  (opens it) with Copy (`http://localhost:PORT`), logins (masked passwords),
+  Stop, Logs and Restart. Stopped servers leave the list. Selecting a worktree
+  moves the running servers of its repositories there; others keep running.
+  Drag the row or title to reorder servers inside a group, or whole groups and standalone servers
+  within the project. Expanded contents travel with the item. Use the existing
+  TabDrag/tabSlots/tabMotion and natural measured heights. Save order on release;
+  Escape or an outside release cancels. Stopped servers retain their saved slots.
 - The shipped Herdr status bar sits at the bottom.
 
 The theme uses charcoal `canvas` (#24262a), dark content (#191a1c), muted labels,

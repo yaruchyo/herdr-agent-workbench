@@ -60,7 +60,7 @@ Run commands from anywhere inside the project.
 
    ```sh
    herdr-run register NAME --project PROJECT --repo REPO_PATH --port PORT \
-     --health http://localhost:PORT/HEALTH --env-file .env \
+     [--group APP] --health http://localhost:PORT/HEALTH --env-file .env \
      --check 'QUICK_DEPENDENCY_AND_IMPORT_CHECK' \
      --prepare 'INSTALL_INTO_SHARED_ENV' --input MANIFEST --output .venv \
      -- .venv/bin/python app.py
@@ -70,8 +70,16 @@ Run commands from anywhere inside the project.
    command works in the primary and every worktree. While registering, find
    local data the app keeps outside Git (its config's database path, ignored
    files such as `data/*.db`, uploads) and add `--share PATH` for each.
-3. **Start:** `herdr-run up NAME`. It verifies/prepares dependencies, starts the
-   server and waits for health. Read `herdr-run logs NAME` on failure.
+   An application with two or more servers gets one `--group APP` for all of
+   them (e.g. Cronvy's backend, apps catalog and frontend); a single-server app
+   needs none. Ask the user when membership is unclear. Couple a registered
+   server with `register NAME --update --group APP`, decouple it with
+   `register NAME --update --group ""` (one command per server; no restart).
+3. **Start:** `herdr-run up --group APP` for an application, `herdr-run up NAME`
+   for one server. It verifies/prepares dependencies, starts the
+   servers and waits for health. Read `herdr-run logs NAME` on failure.
+   Services shows one foldable block per group and ungrouped servers as plain
+   rows; stopped servers leave the panel.
 4. **Feature work:** `herdr-run worktree create BRANCH --repo REPO_PATH`; work only
    inside the printed checkout.
 5. **Preview the feature:** `herdr-run switch BRANCH`. Back: `herdr-run switch main`.

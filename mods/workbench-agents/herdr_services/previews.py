@@ -92,6 +92,19 @@ class Previews:
             return self.start(recipe, [name], tool_path)
         return self.stacks.restart(recipe, name)
 
+    def restart_group(self, recipe, names, tool_path=None):
+        """One activation: running members restart, stopped members start and
+        other running servers are kept."""
+        state = self._select(recipe, {})
+        active = running(state)
+        restarting = [n for n in names if n in active]
+        if not restarting:
+            return self.start(recipe, names, tool_path)
+        wanted = list(dict.fromkeys([*active, *names]))
+        target = self._target(recipe, state, wanted, self._label(recipe, state, wanted))
+        self.warnings += link_shared_files(target["checkouts"].values())
+        return self.stacks.up(recipe, target, tool_path=self._path(recipe, tool_path), force=restarting)
+
     def moving(self, recipe, mapping):
         """Running services whose folder this mapping changes."""
         state = self.stacks.store.read(stack_key(recipe.root))

@@ -27,6 +27,7 @@ def registration(argv, cwd):
     p.add_argument('--port', '-p', type=int)
     p.add_argument('--health')
     p.add_argument('--label')
+    p.add_argument('--group')
     p.add_argument('--timeout', type=int)
     p.add_argument('--env-file')
     for flag in ['env', 'input', 'output', 'require', 'login-env', 'secret-env', 'share']:
@@ -45,7 +46,7 @@ def registration(argv, cwd):
                 raise recipes.RecipeError('Login metadata uses Label=ENV_KEY')
             details.append(dict(label=label, env=key, secret=secret))
     given = {k: v for k, v in dict(repo=args.repo, port=args.port, health=args.health, label=args.label,
-        timeout=args.timeout, env_file=args.env_file,
+        group=args.group, timeout=args.timeout, env_file=args.env_file,
         check=['sh', '-c', args.check] if args.check else None,
         prepare=['sh', '-c', args.prepare] if args.prepare else None, start=command or None).items() if v is not None}
     lists = {k: v for k, v in dict(inputs=args.input, outputs=args.output, requires=args.require,
@@ -67,7 +68,8 @@ def registration(argv, cwd):
         print(f"Updated {args.name} for {recipe.root}.")
         if 'shared' in lists or 'outputs' in lists:
             link_worktrees(recipe.service(args.name), recipe)
-        print(f"Running? Apply with: herdr-run restart {args.name}")
+        if (set(given) | set(lists)) - {'group'}:
+            print(f"Running? Apply with: herdr-run restart {args.name}")
         return
     if args.file:
         data = json.loads(sys.stdin.read() if args.file == '-' else Path(args.file).read_text())
@@ -88,8 +90,8 @@ def _freeze(value):
 
 def registered_service(args, cwd):
     """(project root, Service) for args.name: the current project's first."""
-    args.names = [args.name]
-    (recipe, names), = resolve(args, cwd).values()
+    lookup = argparse.Namespace(names=[args.name], project=args.project, group=None)
+    (recipe, names), = resolve(lookup, cwd).values()
     return recipe.root, recipe.service(names[0])
 
 
@@ -116,6 +118,7 @@ def parse(argv):
                                        'unregister', 'follow', 'selection'])
     p.add_argument('names', nargs='*')
     p.add_argument('--project', help='registered project root')
+    p.add_argument('--group', help='every server of this group')
     p.add_argument('--checkout', action='append', default=[])
     p.add_argument('--workspace', default='')
     p.add_argument('--from-herdr', action='store_true', help=argparse.SUPPRESS)
@@ -132,7 +135,12 @@ def project_recipe(args, cwd):
 
 def resolve(args, cwd):
     """{recipe: [service names]}: named services anywhere (the current project's
-    first), or every service of the current project."""
+    first), a group of the current project, or every service of the current project."""
+    if getattr(args, 'group', None) is not None:
+        if args.names:
+            raise recipes.RecipeError('Give server names or --group, not both')
+        recipe = project_recipe(args, cwd)
+        return {recipe.root: (recipe, recipe.members(args.group))}
     if not args.names:
         recipe = project_recipe(args, cwd)
         return {recipe.root: (recipe, [])}
@@ -152,14 +160,24 @@ def resolve(args, cwd):
 
 def describe(entry):
     transition = entry.get('transition') or {}
+    from .previews import branch_of
     lines = [f'{Path(entry["project"]).name}']
-    for service in entry['services']:
-        from .previews import branch_of
-        cwd = service.get('cwd') or ''
-        branch = branch_of(cwd) if cwd and Path(cwd).is_dir() else '?'
-        lines.append(f'  {service["name"]:<20} {service["state"]:<9} {service["url"]:<24} {branch:<28} {cwd}')
-        if service.get('error'):
-            lines.append('    last error: ' + service['error'].splitlines()[0])
+    services = entry['services']
+    named = list(dict.fromkeys(s.get('group') for s in services if s.get('group')))
+    for group in [*named, '']:
+        members = [s for s in services if (s.get('group') or '') == group]
+        if not members:
+            continue
+        indent = '  '
+        if named:
+            lines.append(f'  [{group}]' if group else '  [other servers]')
+            indent = '    '
+        for service in members:
+            cwd = service.get('cwd') or ''
+            branch = branch_of(cwd) if cwd and Path(cwd).is_dir() else '?'
+            lines.append(f'{indent}{service["name"]:<20} {service["state"]:<9} {service["url"]:<24} {branch:<28} {cwd}')
+            if service.get('error'):
+                lines.append(f'{indent}  last error: ' + service['error'].splitlines()[0])
     if transition.get('phase') == 'failed' and transition.get('error') and not transition.get('service'):
         lines.append('  last error: ' + transition['error'].splitlines()[0])
     return '\n'.join(lines)
@@ -195,8 +213,14 @@ def main(argv=None, environ=None, cwd=None, system=None, store=None):
             return worktree.main(argv[1:], cwd)
         args = parse(argv)
         tool_path = None if args.from_herdr else recipes.tool_path(environ.get('PATH', ''))
+        if args.group is not None and args.command not in ('up', 'down', 'restart', 'status'):
+            raise recipes.RecipeError('--group works with up, down, restart and status')
         if args.command == 'status':
             entries = stacks.status(list(recipes.registrations()))
+            if args.group is not None:
+                (recipe, names), = resolve(args, cwd).values()
+                entries = [{**e, 'services': [s for s in e['services'] if s['name'] in names]}
+                           for e in entries if e['project'] == str(recipe.root)]
             print(json.dumps(entries) if args.json else '\n'.join(map(describe, entries)) or
                   'No registered servers. See: herdr-run register --help')
         elif args.command == 'selection':
@@ -244,9 +268,12 @@ def main(argv=None, environ=None, cwd=None, system=None, store=None):
                 elif args.command == 'down':
                     previews.stop(recipe, names)
                 elif args.command == 'restart':
-                    if len(names) != 1:
-                        raise recipes.RecipeError('Usage: herdr-run restart NAME')
-                    previews.restart(recipe, names[0], tool_path)
+                    if args.group is not None:
+                        previews.restart_group(recipe, names, tool_path)
+                    elif len(names) != 1:
+                        raise recipes.RecipeError('Usage: herdr-run restart NAME | --group NAME')
+                    else:
+                        previews.restart(recipe, names[0], tool_path)
             entries = {e['project']: e for e in stacks.status(list(recipes.registrations()))}
             print('\n'.join(describe(entries[str(r.root)]) for r, _ in plans if str(r.root) in entries))
         for warning in dict.fromkeys(previews.warnings):

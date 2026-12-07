@@ -54,6 +54,16 @@ Herdr's app home.
   horizontal divider up/down to allocate space; Herdr remembers the sizing.
   Each compact row shows the message on the left and its time on the right.
   Click anywhere on the row to jump to it, hover for its text, or load earlier messages.
+- Drag the Services icon off the rail into the Agents panel to keep Services there:
+  above Agents, between Agents and Your messages, or below the messages. The drag
+  moves blocks exactly like agent rows and tabs: the Services block follows the
+  pointer and Agents/messages glide apart to open its slot (the panel opens if
+  needed). Its icon then leaves the rail; drag the section's header to
+  another slot, or onto the rail, where the block shrinks back into the icon.
+  Escape or a release elsewhere springs everything back. The position is saved
+  (`agent-workbench.services-placement`); `workbench-agents.services-dock-top`,
+  `-middle`, `-bottom` and `-rail` do the same from commands or keys.
+  Agents and Your messages always stay together.
 - Toggle the Services panel with the icon below it. It lists local processes
   listening on TCP ports whose working folder is inside an open project, its
   worktrees or nested repositories, grouped by project. Click a row or port to
@@ -74,11 +84,29 @@ Herdr's app home.
   Preparation receipts also stay outside the repository. An explicit check can
   adopt existing dependencies without reinstall; changed inputs run the recorded
   package-manager command. Shared live environments are never modified by preflight.
-  A failed switch attempts recovery. Services shows actual checkout, credentials
-  (masked), logs, and per-server Start/Stop/Restart. Application startup costs
-  remain application costs; this runner does not patch them away.
+  A failed switch attempts recovery. Services shows actual checkout, port with
+  Copy (`http://localhost:PORT`), credentials (masked), logs, and per-server
+  Stop/Restart. Application startup costs remain application costs; this runner
+  does not patch them away.
+- Server groups: `herdr-run register NAME --update --group APP` puts the servers
+  of one application (e.g. Cronvy's backend, apps catalog and frontend) into one
+  foldable Services block with a running count and Start/Restart/Stop for all of
+  them; `herdr-run up|down|restart|status --group APP` does the same from a
+  terminal. `--update --group ""` decouples a server: it becomes a plain row,
+  like any ungrouped server (single-server apps need no group). Changing a
+  group restarts nothing. Services lists running, starting and failed servers
+  only: a stopped server disappears until it starts again. A ready server's
+  name opens its URL; the chevron unfolds its details.
+- Reorder Services by dragging the existing title or row area. Servers move
+  within their group; whole groups and standalone servers move within their
+  project. Expanded details travel with the item. This uses the same magnetic
+  targets and springs as agent rows and terminal tabs; Escape or an outside drop
+  cancels. Order is saved across docking and restarts, including positions of
+  temporarily stopped servers. A drag suppresses the click; ordinary clicks
+  still open URLs or unfold details. This changes display order only.
 - Agents follow one workflow from `herdr-run --help`: register each server once
-  under the opened project (nested repositories included), `herdr-run up NAME`,
+  under the opened project (nested repositories included), with a shared
+  `--group` for multi-server apps, `herdr-run up --group APP` (one server: `up NAME`),
   `herdr-run worktree create BRANCH --repo PATH`, `herdr-run switch BRANCH` /
   `switch main`. A command-line switch also selects the worktree in Herdr, so
   Worktrees, Project and Commit always match what the servers run.
@@ -224,7 +252,7 @@ opens a temporary fixture overlay, captures those states, and removes the fixtur
 `python3 -B tests/native_branches.py` checks populated first/middle/last pages of
 a 35,000-branch tree using the native renderer.
 `python3 -B tests/history-native.py` checks seven history descriptions, the
-Agents states and nine Services states. The Node
+Agents states and thirteen Services states (groups folded/busy, copied port). The Node
 history-view test separately invokes deferred rows to catch handler registration
 errors that an initial native check cannot catch. Exercise real scrolling,
 selection, message jumping and divider resizing in the app after installing.

@@ -47,6 +47,7 @@ class Service:
     requires: tuple = ()
     details: tuple = ()
     shared: tuple = ()
+    group: str = ""
 
     @property
     def title(self):
@@ -67,6 +68,18 @@ class Recipe:
             if service.name == name:
                 return service
         raise RecipeError(f"{self.path} has no service {name!r}")
+
+    def groups(self):
+        """Group names in registration order."""
+        return list(dict.fromkeys(s.group for s in self.services if s.group))
+
+    def members(self, group):
+        """Service names of a group (case-insensitive), in registration order."""
+        names = [s.name for s in self.services if s.group and s.group.casefold() == group.strip().casefold()]
+        if not names:
+            known = ", ".join(self.groups()) or "none yet (herdr-run help register)"
+            raise RecipeError(f"{self.root.name} has no server group {group!r}. Groups: {known}")
+        return names
 
 
 def _strings(value, where):
@@ -156,13 +169,17 @@ def validate(root, data):
         shared = _strings(raw.get("shared"), f"{where}.shared")
         if any(Path(path).is_absolute() or ".." in Path(path).parts for path in shared):
             raise RecipeError(f"{where}.shared paths must be relative to the service folder")
+        group = raw.get("group") or ""
+        if not isinstance(group, str) or len(group.strip()) > 40 or any(c in group for c in "\r\n\t"):
+            raise RecipeError(f"{where}.group must be a short name (40 characters at most)")
         services.append(Service(
             name=name, repo=repo.rstrip("/"), start=start, port=port, label=raw.get("label", ""),
             health=raw.get("health", ""), timeout=int(raw.get("timeout", 120)),
             prepare=_strings(raw.get("prepare"), f"{where}.prepare"), inputs=_strings(raw.get("inputs"), f"{where}.inputs"),
             check=_strings(raw.get("check"), f"{where}.check"), outputs=_strings(raw.get("outputs"), f"{where}.outputs"),
             env_file=raw.get("env_file", ""), env=raw.get("env", {}),
-            requires=_strings(raw.get("requires"), f"{where}.requires"), details=tuple(details), shared=shared))
+            requires=_strings(raw.get("requires"), f"{where}.requires"), details=tuple(details), shared=shared,
+            group=group.strip()))
     if not services:
         raise RecipeError("Register at least one service")
     return Recipe(root=Path(root).resolve(), services=tuple(services))

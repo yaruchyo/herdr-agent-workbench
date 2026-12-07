@@ -50,8 +50,28 @@ The right-side `agents-view` column splits `agents-list-view` and
 `agent-history-view` with this same native region divider. Its initial weights
 are 3:2 and native layout clicks retain the user's sizing. Canonical chrome
 tokens `agentsMinHeight` (120), `historyMinHeight` (140) and `historyRowHeight`
-(30) own its minimums and virtual-row extent. Services shares the outer sidebar
+(30) own its minimums and virtual-row extent. The same column holds three hidden
+Services blocks (above, between, below; `servicesMinHeight` 120). The saved
+`agent-workbench.services-placement` shows one of them or keeps the rail page;
+`services-placement.js` turns it into layout show/hide/select commands. Moving
+Services reuses the agent-row motion: the rail owns the drag (`BlockDrag` around
+`TabDrag`), each block publishes its box and top rows once, and the rail draws
+them as `tabMotion` cards (height spring via `resize`) in a Popup layer over the
+column. On release the cards settle, the layout switches with matching weights,
+then the layer goes away. Services shares the outer sidebar
 stack's width while retaining the Agents split's sizing.
+
+Inside Services, `services-sort.js` reuses the same `TabDrag` and `tabMotion`
+directly on real rows and groups. Nested strips use logical natural heights
+reported by `on_size_change`, including expanded details. Row/title presses use
+the same threshold and post-drag click suppression as Agents; buttons stop their
+own press from starting a drag. `services-order.js` saves project/group orders
+in `agent-workbench.services-order`; invisible stopped entries keep their slots.
+Only one scoped list moves at a time. The viewport supplies scroll-adjusted
+coordinates, release and Escape; stable native IDs retain the settling motion.
+Group headers and managed server rows share `servicesRowHeight` (30),
+`servicesRowPaddingX` (6), `servicesRowGap` (6) and `servicesChevronSize` (12).
+Top-level chevrons and titles align; group members retain their 8 px indentation.
 
 The history header shows only Your messages. The existing companion folder watch
 refreshes it automatically; failed reads/watches retry after four seconds while
