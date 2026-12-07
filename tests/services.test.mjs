@@ -128,7 +128,9 @@ test('blocks follow registered groups, count hidden members and keep detected li
   const [project] = serviceBlocks(rows, [app, nested]);
   assert.equal(project.name, 'app');
   assert.deepEqual(project.blocks.map(b => [b.name, b.members.map(m => m.name || m.label)]), [
-    ['Cronvy', ['platform', 'catalog']], ['CRM', ['crm']], ['Other services', ['misc']], ['analytics', ['analytics']], ['Detected', ['tools']]]);
+    ['Cronvy', ['platform', 'catalog']], ['CRM', ['crm']], [null, ['misc']], [null, ['analytics']], ['Detected', ['tools']]]);
+  // Ungrouped servers have no header: they are plain rows under the project.
+  assert.deepEqual(project.blocks.map(b => Boolean(b.plain)), [false, false, true, true, false]);
   const cronvy = project.blocks[0];
   assert.deepEqual([cronvy.group, cronvy.total, cronvy.running, cronvy.stopped, cronvy.root], ['Cronvy', 3, 2, 1, '/work/app']);
   assert.equal(project.blocks[2].group, null);

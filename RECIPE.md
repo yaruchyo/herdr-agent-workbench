@@ -25,10 +25,15 @@ right. Git history and worktrees occupy the same lower dock as terminals.
   Minimum heights are 120/140 px; history rows are 30 px with a truncated preview
   and right-aligned time on the same line. The entire row jumps to its message.
   The Services icon selects the other child of the same outer right-panel stack.
+  Dragging that icon into the Agents panel docks Services in one of three hidden
+  layout blocks (`services-top`, `services-middle`, `services-bottom`) around the
+  joined Agents/messages pair and removes the icon; dragging the docked header's
+  grip moves it again or back onto the rail.
   Locally registered servers (`herdr-run register`) show state, branch and
   phase with Stop all. Inside each project, servers sit in foldable blocks per
-  registered `--group` (count, Start/Restart/Stop for the whole group), then
-  ungrouped servers and detected listeners. Rows expand to checkout, port
+  registered `--group` (count, Start/Restart/Stop for the whole group);
+  ungrouped servers are plain rows; detected listeners come last. A ready
+  server's name opens its URL; the chevron unfolds. Rows expand to checkout, port
   (opens it) with Copy (`http://localhost:PORT`), logins (masked passwords),
   Stop, Logs and Restart. Stopped servers leave the list. Selecting a worktree
   moves the running servers of its repositories there; others keep running.

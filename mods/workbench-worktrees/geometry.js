@@ -27,6 +27,7 @@ export const CHROME = Object.freeze({
   "historyRowHeight": 30,
   "historyMinHeight": 140,
   "agentsMinHeight": 120,
+  "servicesMinHeight": 120,
   "railWidth": 42,
   "railGap": 2,
   "dockGap": 2,

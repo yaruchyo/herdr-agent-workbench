@@ -29,7 +29,8 @@ are placeholders, not paths to create automatically.
 | `herdr-run restart NAME` | Restart one server (starts it when stopped) |
 | `herdr-run up\|down\|restart --group APP` | The same for every server of one application; other servers keep running. Restart restarts running members and starts stopped ones in one step |
 | `herdr-run status --group APP` | Only that group's servers |
-| `herdr-run register NAME --update --group APP` | Put a server into a group (`""` removes it); no restart |
+| `herdr-run register NAME --update --group APP` | Couple: put a server into a group; no restart |
+| `herdr-run register NAME --update --group ""` | Decouple: the server leaves its group and is listed on its own; no restart |
 | `herdr-run logs NAME --lines 40` | Read the server terminal's recent output |
 | `herdr-run switch BRANCH` / `switch main` | Select a feature for every repository that has it; running servers of those repositories restart; Herdr's Worktrees, Project and Commit follow |
 | `herdr-run worktree create BRANCH --repo PATH` | Create the branch and its worktree together, linked to the shared environment |
@@ -47,8 +48,11 @@ Catalog API and Frontend. Herdr's Services panel shows each group as one
 foldable block with a running count and Start/Restart/Stop for all members.
 
 - When registering several servers of one app, give them the same `--group`.
-  A single-server app gets its own group. Ask the user when membership is unclear.
-- Group existing registrations with `--update --group APP`; it restarts nothing.
+  A single-server app needs no group: it is a plain row in Services, whose name
+  opens its URL. Ask the user when membership is unclear.
+- Couple existing registrations with `--update --group APP`, decouple with
+  `--update --group ""`, one command per server (a whole group: each member,
+  listed by `status --group APP`). Neither restarts anything.
 - Asked to start an app that has a group, run `herdr-run up --group APP`; use
   `up NAME` only to run one component alone.
 - Services lists running, starting and failed servers only. A stopped server

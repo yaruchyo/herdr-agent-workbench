@@ -60,8 +60,11 @@
     },
     {"id":"agents-panel","type":"stack","active":"agents-view","size":{"px":320},"min":260,"max":520,"hidden":true,"radius":10,"children":[
       {"id":"agents-view","type":"column","divider":{"width":2,"color":"canvas","hover":"muted","active":"muted"},"children":[
+        {"id":"services-top","type":"block","min":120,"size":{"weight":2},"hidden":true,"content":{"mod":"workbench-agents","props":{"role":"services","placement":"top"}}},
         {"id":"agents-list-view","type":"block","size":{"weight":3},"min":120,"content":{"mod":"workbench-agents","props":{"role":"panel"}}},
-        {"id":"agent-history-view","type":"block","size":{"weight":2},"min":140,"content":{"mod":"workbench-agents","props":{"role":"history"}}}
+        {"id":"services-middle","type":"block","min":120,"size":{"weight":2},"hidden":true,"content":{"mod":"workbench-agents","props":{"role":"services","placement":"middle"}}},
+        {"id":"agent-history-view","type":"block","size":{"weight":2},"min":140,"content":{"mod":"workbench-agents","props":{"role":"history"}}},
+        {"id":"services-bottom","type":"block","min":120,"size":{"weight":2},"hidden":true,"content":{"mod":"workbench-agents","props":{"role":"services","placement":"bottom"}}}
       ]},
       {"id":"services-view","type":"block","content":{"mod":"workbench-agents","props":{"role":"services"}}}
     ]}

@@ -128,9 +128,10 @@ services and their folders). A target that omits a service stops it.
 an error, so a stop removes the row on the next scan. `serviceBlocks` splits each
 project into one block per group (counts include the stack's hidden stopped
 members, which enable Start), the ungrouped services of each registration
-("Other services" for the project's own, the nested registration's folder name
-otherwise) and detected listeners last. The view folds blocks in memory
-(`collapsed`) and shows the port inside expanded rows with Copy.
+(`plain`: drawn as rows directly under the project, no header) and detected
+listeners last. The view folds blocks in memory (`collapsed`) and shows the port
+inside expanded rows with Copy. A ready server's name (and a one-server group's
+name) opens its URL; the chevron folds.
 
 ## Readiness and status
 

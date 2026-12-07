@@ -21,20 +21,23 @@ MODEL
   Selection    Per repository: the primary checkout or one feature worktree.
                `herdr-run switch` and Herdr's Worktrees panel change the same
                selection; they stay in sync in both directions.
-  Group        The servers of one application, e.g. group "Cronvy" = its
-               backend, apps catalog and frontend. Herdr's Services panel
-               shows each group as one block; `--group` starts, stops and
-               restarts them together.
+  Group        Two or more servers of one application, e.g. group "Cronvy" =
+               its backend, apps catalog and frontend. Herdr's Services panel
+               shows each group as one foldable block; `--group` starts, stops
+               and restarts them together. Ungrouped servers are listed on
+               their own. Couple a server: register NAME --update --group APP;
+               decouple it: register NAME --update --group "" (help register).
 
 THE WORKFLOW (commands work from anywhere inside the project)
   1. herdr-run status
        What is registered and running, by group. Reuse what exists.
   2. Not registered yet? Register it once (herdr-run help register):
        herdr-run register NAME --project PROJECT --repo REPO_PATH \\
-         --group APP --port PORT --health URL [--share data/app.db] \\
+         [--group APP] --port PORT --health URL [--share data/app.db] \\
          -- COMMAND ...
-       Give every server of one application the same --group. Unsure which
-       servers belong together? Ask the user.
+       An application with two or more servers: give each the same --group.
+       A single-server app needs no group. Unsure which servers belong
+       together? Ask the user.
   3. herdr-run worktree create BRANCH --repo REPO_PATH
        New feature: branch + worktree + links to the shared environment.
        Work only inside the printed folder.
@@ -59,7 +62,8 @@ COMMANDS
   down [NAME ...]                   stop (default: all servers of the project)
   restart NAME                      restart a server (starts it when stopped)
   up|down|restart --group G         the same for every server of group G
-  register NAME --update --group G  put a server into group G ("" removes it)
+  register NAME --update --group G  couple: put a server into group G
+  register NAME --update --group "" decouple: the server is listed on its own
   logs NAME [--lines N]             recent output of a server
   switch BRANCH|main                select a feature for its repositories
   worktree create|list|link|remove  feature worktrees (help worktrees)
@@ -132,11 +136,12 @@ OPTIONS AND WHY
                 Without it, owning the port counts as ready (weaker).
   --group       The application this server belongs to (up to 40 chars, any
                 case), e.g. "Cronvy" for its backend, catalog and frontend.
-                Services shows a group as one block; `up/down/restart --group`
-                act on all of it. Register every server of one app with the
-                same group; a single-server app gets its own group. Ask the
-                user when it is unclear which servers belong together.
-                Changing only the group never restarts anything.
+                Services shows a group as one foldable block; `up/down/restart
+                --group` act on all of it. Give it to apps with two or more
+                servers, all with the same name; a single-server app needs no
+                group and is listed on its own. Ask the user when it is unclear
+                which servers belong together. Changing only the group never
+                restarts anything (see COUPLE AND DECOUPLE below).
   --label       Display name in Services and status (default: NAME).
   --timeout     Seconds to wait for health after start (default 120).
   --env-file    The .env the app loads, relative to the server folder (.env).
@@ -174,10 +179,19 @@ UPDATE SOME OPTIONS
   --share/--output links it into existing worktrees immediately. A running
   server uses the change after `herdr-run restart NAME`. To remove a list entry,
   re-register the full definition (see `herdr-run show`).
-  Group servers that are already registered (no restart needed):
+
+COUPLE AND DECOUPLE (groups; no restart, running servers keep running)
+  herdr-run register NAME --update --group APP   couple: NAME joins group APP
+  herdr-run register NAME --update --group ""    decouple: NAME stands alone
+  Couple servers into one group, one command per server:
     herdr-run register platform --update --group Cronvy
+    herdr-run register catalog --update --group Cronvy
     herdr-run register frontend --update --group Cronvy
-  Remove a server from its group: --update --group ""
+  Decouple one server: it leaves the group and is listed on its own:
+    herdr-run register crm --update --group ""
+  Decouple a whole group: run that for every member. `herdr-run status
+  --group APP` lists them. Moving a server to another group is the same
+  command with the other name. Services follows on its next refresh.
 
 EXAMPLES
   Python app in a nested repository with a SQLite database:
@@ -222,6 +236,8 @@ STARTING AND STOPPING
   herdr-run down [NAME ...]   Stops servers (default: all of the project).
   herdr-run restart NAME      Restarts one server (starts it when stopped).
   NAME is looked up in the current project first, then in all registrations.
+  Run the first `up` of a project from a terminal: it records the toolchain
+  PATH that Herdr (with its minimal PATH) uses later (help internals).
 
 GROUPS (one application's servers)
   herdr-run up --group APP       Starts every server of the group together;
@@ -232,11 +248,10 @@ GROUPS (one application's servers)
   herdr-run status --group APP   Only that group's servers.
   The group is looked up in the current project (or --project), ignoring
   case; give server names or --group, not both. Servers of other groups keep
-  running. Herdr's Services panel shows one block per group with the same
-  Start/Stop/Restart; it lists running, starting and failed servers only, so a
-  stopped server disappears from it until it is started again.
-  Run the first `up` of a project from a terminal: it records the toolchain
-  PATH that Herdr (with its minimal PATH) uses later (help internals).
+  running. Herdr's Services panel shows one foldable block per group with the
+  same Start/Stop/Restart, and ungrouped servers as plain rows; it lists
+  running, starting and failed servers only, so a stopped server disappears
+  from it until it is started again. Couple/decouple: help register.
 
 SELECTION AND SWITCHING
   Each repository has one selected checkout: its primary or a feature worktree.
@@ -467,8 +482,10 @@ herdr-run troubleshooting: symptom -> action.
   No registered server named X     `herdr-run status`; register it, or pass
                                    --project for another project.
   No registered project for ...    Run inside the project, or pass --project.
-  has no server group X            The error lists the project's groups; add
-                                   servers with register NAME --update --group.
+  has no server group X            The error lists the project's groups; couple
+                                   servers: register NAME --update --group X
+  A one-server group in Services   Decouple it (a plain row then):
+                                   register NAME --update --group ""
   Stopped server not in Services   Expected: the panel lists running servers.
                                    `herdr-run up NAME` / `up --group APP`.
   Run `herdr-run up` once from a terminal

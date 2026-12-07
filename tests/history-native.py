@@ -12,6 +12,7 @@ HOST = ROOT / 'tests/native/host.js'
 SOURCE = '''
 import WorkbenchAgents from './agents/main.js';
 import { historyRows } from './agents/history-model.js';
+import { setShared } from './agents/fixture-herdr.js';
 export default class HistoryFixture extends WorkbenchAgents {
   init(input,cx) {
     super.init({role:'history'},cx);
@@ -34,7 +35,32 @@ MODES = {
     'unsupported': 'state.connection.navigation=false;',
     'unselected': 'state.target=null;state.rows=[];',
     'older': 'state.cursor="older";',
+    'services-drag-source': "setShared('agent-workbench.services-drag',{from:'rail',phase:'active',at:1});",
 }
+
+RAIL_SOURCE = '''
+import WorkbenchAgents from './agents/main.js';
+import { setShared } from './agents/fixture-herdr.js';
+import { BlockDrag } from './agents/services-placement.js';
+export default class RailFixture extends WorkbenchAgents {
+  init(input,cx) {
+    super.init({role:'rail'},cx);
+    MODE
+  }
+  // A drag over a 280x600 column left of the rail, with each block's top rows.
+  lift(from, real, points) {
+    this.railBox={x:290,y:0,width:42,height:600};
+    this.blockDrag=new BlockDrag({from,start:points[0],grab:{x:24,y:18},zoom:1,column:{x:0,y:0,width:280,height:600},
+      real,rail:this.railBox,iconTop:44,servicesHeight:180,gap:0});
+    for (const point of points) this.blockDrag.update(point);
+    const rows=n=>Array.from({length:n},(_,i)=>({text:'Row '+i,meta:'12:0'+i}));
+    this.previewContent={agents:{title:null,lines:[{heading:true,text:'cronvy'},...rows(4)]},
+      messages:{title:'Your messages',lines:rows(6)},services:{title:'Services',lines:[{heading:true,text:'cronvy'},{text:'Cronvy',meta:'3/3'}]}};
+  }
+  rows() { return []; }
+  isOpen(view) { return view==='agents'; }
+}
+'''
 
 AGENTS_SOURCE = '''
 import WorkbenchAgents from './agents/main.js';
@@ -131,6 +157,7 @@ def main():
             'magnetic-drag': 'this.begin(cx);',
             'magnetic-landing': "this.begin(cx);this.finishDrag({position:{x:150,y:210},button:'left'},cx);",
             'close-menu': "this.menu='one';",
+            'services-drag-source': "setShared('agent-workbench.services-drag',{from:'bottom',phase:'active',at:1});",
         }.items():
             (target / 'main.js').write_text(AGENTS_SOURCE.replace('MODE',body))
             subprocess.run(['herdr-app','check',str(target)],check=True)
@@ -149,10 +176,29 @@ def main():
             'port-copied': "this.expanded.add('shop-1/api');this.copied={key:'shop-1/api',at:Date.now()};",
             'group-all-running': "this.fixtureStack.services=this.fixtureStack.services.filter(s=>s.name!=='docs');",
             'empty': "this.fixtureServices=[];",
+            'docked': "this.spot='middle';",
+            # A one-server group: its header name opens the server (catalog made ready, alone in its group).
+            'single-group-link': "const c=this.fixtureServices[2];Object.assign(c,{group:'Catalog',state:'ready',error:'',urls:['http://localhost:8001'],ports:[8001]});"
+              "this.fixtureStack.services.find(s=>s.name==='catalog').group='Catalog';this.fixtureStack.services.find(s=>s.name==='catalog').state='ready';",
+            'single-group-starting': "const c=this.fixtureServices[2];Object.assign(c,{group:'Catalog',state:'starting',error:''});"
+              "this.fixtureStack.services.find(s=>s.name==='catalog').group='Catalog';",
+            'docked-pressed': "this.spot='middle';setShared('agent-workbench.services-drag',{from:'middle',phase:'pressed',at:1,start:{x:0,y:0},grab:{x:4,y:4}});",
         }.items():
             (target / 'main.js').write_text(SERVICES_SOURCE.replace('MODE',body))
             subprocess.run(['herdr-app','check',str(target)],check=True)
             print('Services native:',name)
+        for name, body in {
+            'rail': '',
+            'rail-docked': "setShared('agent-workbench.services-placement','middle');",
+            'drag-from-rail-middle': "this.lift('rail',{agents:360,messages:240},[{x:310,y:60},{x:100,y:330}]);",
+            'drag-from-rail-over-rail': "this.lift('rail',{agents:360,messages:240},[{x:310,y:60},{x:300,y:90}]);",
+            'drag-from-spot-top': "setShared('agent-workbench.services-placement','middle');this.lift('middle',{agents:250,services:150,messages:200},[{x:100,y:300},{x:100,y:20}]);",
+            'drag-from-spot-to-rail': "setShared('agent-workbench.services-placement','bottom');this.lift('bottom',{agents:250,messages:200,services:150},[{x:100,y:500},{x:310,y:60}]);",
+            'drag-landing': "this.lift('rail',{agents:360,messages:240},[{x:310,y:60},{x:100,y:330}]);this.servicesLanding={cards:this.blockDrag.frame('middle'),column:this.blockDrag.column,rail:this.railBox,content:this.previewContent};this.blockDrag=null;",
+        }.items():
+            (target / 'main.js').write_text(RAIL_SOURCE.replace('MODE',body))
+            subprocess.run(['herdr-app','check',str(target)],check=True)
+            print('Rail native:',name)
         if args.live:
             home = Path(os.environ.get('HERDR_APP_HOME', Path.home() / '.config/herdr-app'))
             live = home / 'mods' / ('agents-motion-' + Path(temp).name)

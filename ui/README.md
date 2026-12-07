@@ -50,7 +50,15 @@ The right-side `agents-view` column splits `agents-list-view` and
 `agent-history-view` with this same native region divider. Its initial weights
 are 3:2 and native layout clicks retain the user's sizing. Canonical chrome
 tokens `agentsMinHeight` (120), `historyMinHeight` (140) and `historyRowHeight`
-(30) own its minimums and virtual-row extent. Services shares the outer sidebar
+(30) own its minimums and virtual-row extent. The same column holds three hidden
+Services blocks (above, between, below; `servicesMinHeight` 120). The saved
+`agent-workbench.services-placement` shows one of them or keeps the rail page;
+`services-placement.js` turns it into layout show/hide/select commands. Moving
+Services reuses the agent-row motion: the rail owns the drag (`BlockDrag` around
+`TabDrag`), each block publishes its box and top rows once, and the rail draws
+them as `tabMotion` cards (height spring via `resize`) in a Popup layer over the
+column. On release the cards settle, the layout switches with matching weights,
+then the layer goes away. Services shares the outer sidebar
 stack's width while retaining the Agents split's sizing.
 
 The history header shows only Your messages. The existing companion folder watch

@@ -396,6 +396,16 @@ class StorageAndBoundaryTests(Fixture):
         self.cli('register', 'docs', '--update', '--group', '')
         self.assertEqual(recipes.load(self.root).service('docs').group, '')
 
+    def test_help_teaches_coupling_and_decoupling(self):
+        overview, register = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(overview): cli.main(['--help'])
+        with contextlib.redirect_stdout(register): cli.main(['help', 'register'])
+        for text in (overview.getvalue(), register.getvalue()):
+            self.assertIn('--update --group APP', text)
+            self.assertIn('--update --group ""', text)
+        self.assertIn('COUPLE AND DECOUPLE', register.getvalue())
+        self.assertIn('a single-server app needs no', register.getvalue())
+
     def test_group_errors_name_the_known_groups(self):
         self.cli('register', 'api', '--update', '--group', 'Shop')
         code, _, err = self.cli('up', '--group', 'nope')
