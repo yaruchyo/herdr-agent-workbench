@@ -37,7 +37,7 @@ const ui = `
     if(globalThis.testHerdr.element)return globalThis.testHerdr.element(...args);
     throw Error("Use the native fixture for rendering");
   };
-  export const div = none, svg = none, image = none, Background = {}, PathBuilder = {}, View = class {};
+  export const div = none, svg = none, image = none, Background = {}, PathBuilder = {}, View = class {}, TextView = {};
   export const h_flex = none, v_flex = none, h_resizable = none, v_resizable = none, resizable_panel = none,
     v_virtual_list = none, InputState = {}, Input = {}, ScrollHandle = {}, Popup = {},
     VirtualListScrollHandle = {}, Scrollbar = {}, TextareaState = {}, Textarea = {}, EditorState = {}, Editor = {};
