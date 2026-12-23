@@ -188,10 +188,19 @@ export default class Navigation extends View {
     });
   }
 
-  closeProject(id) {
+  closeProject(id,cx) {
     if(get("git-busy"))return;
     const projects=get("projects")||[],index=projects.findIndex(p=>p.id===id);
     if(index<0)return;
+    const {root,on}=projects[index];
+    if(!checking()&&!on&&root)cx.spawn(async()=>{
+      try {
+        const result=await exec("python3",["-B",appHome()+"/mods/workbench-agents/herdr_run.py","down","--project",root,"--from-herdr"],{timeout:600000});
+        if(result.code!==0)throw Error(result.stderr.trim()||"Service shutdown failed");
+      } catch(error) {
+        notify({title:"Could not stop project services",body:`${root}: ${error.message||error}`,level:"error"});
+      }
+    });
     put("project-opening",null);
     if(!get("catalog"))put("catalog",projects);
     put("closed-projects",[...(get("closed-projects")||[]).filter(p=>p!==id),id]);
@@ -655,7 +664,7 @@ export default class Navigation extends View {
         this.moveTerminal(project.id,request.from,request.target,request.after);
     }
     else if(id==="open-agent") { const address=get("open-agent-request");put("open-agent-request",null);this.openAgent(address); }
-    else if(id==="close-project")this.closeProject(get("project"));
+    else if(id==="close-project")this.closeProject(get("project"),cx);
     else if(id==="reopen-project")this.reopenProject((get("closed-projects")||[]).at(-1));
     else if(id==="open-project")this.addProject(cx);
     else if(id==="new") this.newTerminal();
@@ -716,7 +725,7 @@ export default class Navigation extends View {
       .child(div().size(20).flex_none())
       .child(div().flex_1().min_w(0).truncate().text_center().text_size(12).child(p.name))
       .child(preview||measure?div().size(20).flex_none().child(icon("closeSmall",14)):
-        this.closeButton(`close-project-${p.id}`,"Close project",()=>this.closeProject(p.id)));
+        this.closeButton(`close-project-${p.id}`,"Close project and stop managed services",cx=>this.closeProject(p.id,cx)));
   }
 
   terminalTab(item,project,sp,ps,preview=false,measure=false) {
@@ -979,7 +988,7 @@ export default class Navigation extends View {
     const t=theme();
     return div().id(id).size(20).flex_none().rounded(RADIUS.control).flex().items_center().justify_center().cursor_pointer().tooltip(tip)
       .hover(e=>e.bg(t.hover)).on_mouse_down("left",(_e,cx)=>{this.cancelDrag(cx);cx.stop_propagation();})
-      .on_click((_e,cx)=>{cx.stop_propagation();action();cx.notify();}).child(icon("closeSmall",14));
+      .on_click((_e,cx)=>{cx.stop_propagation();action(cx);cx.notify();}).child(icon("closeSmall",14));
   }
 
   close() { this.windowControls?.cancel();this.focusSync?.cancel();this.dragScroll?.cancel();this.scroll?.release();this.handle?.release(); }

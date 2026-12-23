@@ -2,6 +2,7 @@ import {div,svg,PathBuilder} from 'gpui-kit';
 import {h_flex,v_flex,Textarea} from 'gpui-base';
 import {settings,shared,setShared,window} from 'herdr';
 import {RADIUS} from './geometry.js';
+import {SplitEditor} from './split-editor.js';
 import {SplitModel,clamp,opposite,textWindow,thumb,columnRanges,clipHighlight} from './split-model.js';
 import {DiffHighlights,blockKind,connectorLayout} from './split-highlights.js';
 
@@ -21,12 +22,13 @@ const zoom=()=>Number(settings().zoom)||1;
 // Two original, bounded GPUI viewports. Only visible rows/columns are rendered;
 // scrollbar thumbs and trackpad events share the same pixel-offset controller.
 export class SplitView {
-  constructor(host){this.host=host;this.cache=new Map();this.width=800;this.height=300;this.charWidth=7.2;this.active='R';}
+  constructor(host){this.host=host;this.editor=new SplitEditor(this);this.cache=new Map();this.width=800;this.height=300;this.charWidth=7.2;this.active='R';}
   enabled(){return this.host.layout==='split';}
   key(){const h=this.host;return JSON.stringify([h.workspace?.context,h.selected,h.stagedView]);}
-  current(){return this.enabled()&&this.model&&this.context===this.key()&&this.model.detail===this.host.details.get(this.host.selected);}
+  detail(){return (this.editor.active()&&this.editor.draft)||this.host.details.get(this.host.selected);}
+  current(){return this.enabled()&&this.model&&this.context===this.key()&&this.model.detail===this.detail();}
   sync(){
-    const h=this.host,detail=h.details.get(h.selected),key=this.key();
+    const h=this.host,detail=this.detail(),key=this.key();
     if(!detail){this.model=null;this.drag=null;this.context=key;return;}
     let model=this.cache.get(key);
     if(!model){model=new SplitModel(detail);this.cache.set(key,model);}
@@ -74,14 +76,30 @@ export class SplitView {
       const p=this.model.offsets[drag.side],height=this.model.height;
       const y=(event.position.y-drag.top)/drag.zoom;
       if(y<0||y>height)this.scroll(drag.side,p.x,p.y+(y<0?-LINE:LINE),cx);
-      const row=this.model.projections[drag.side].at(clamp(Math.floor((clamp(y,0,height-1)+p.y)/LINE),0,this.model.projections[drag.side].length-1));
-      if(row?.kind==='line'){this.host.copySelection={side:drag.side,start:drag.start,end:row.line+1};cx.notify();}
+      const projection=this.model.projections[drag.side];
+      const trailing=drag.kind==='edit'&&this.editor.starts.length>projection.lines.length;
+      const index=clamp(Math.floor((clamp(y,0,height-1)+p.y)/LINE),0,projection.length-(trailing?0:1));
+      const row=projection.at(index);
+      if(drag.kind==='edit'){
+        if(!this.editor.active()||row?.kind==='fold')return;
+        const x=((event.position.x-drag.left)/drag.zoom+p.x)/this.charWidth;
+        this.editor.select(drag.start,this.editor.position(row?.line??projection.lines.length,x),cx);
+      }else if(row?.kind==='line'){this.host.copySelection={side:drag.side,start:drag.start,end:row.line+1};cx.notify();}
     }
   }
   release(event,cx){if(this.drag){this.move({...event,pressed_button:'left'},cx);this.drag=null;cx.notify();}}
   startSelection(side,row,event,cx){
     if(!this.current())return;
-    this.active=side;this.model.active=side;this.host.diffFocus.focus();cx.stop_propagation();
+    this.active=side;this.model.active=side;cx.stop_propagation();
+    const local=(event.local_position?.x||0)/zoom();
+    if(side==='R'&&local>=GUTTER&&this.editor.available(this.model.detail)&&!this.host.busy){
+      const left=event.position.x-(local-GUTTER)*zoom();
+      const top=event.position.y-(event.local_position?.y||0)-(row.row*LINE-this.model.offsets.R.y)*zoom();
+      const start=this.editor.start(row.line,(local-GUTTER+this.model.offsets.R.x)/this.charWidth,event,cx);
+      if(start!=null)this.drag={kind:'edit',side,start,top,left,zoom:zoom(),context:this.context,token:this.model.detail.token};
+      return;
+    }
+    this.host.diffFocus.focus();
     const prior=this.host.copySelection,start=event.modifiers?.shift&&prior?.side===side?prior.start:row.line+1;
     this.host.copySelection={side,start,end:row.line+1};
     // Derive the pane top from this row's window-relative bounds.
@@ -166,9 +184,11 @@ export class SplitView {
   }
   pane(side,t){
     const m=this.model,p=m.offsets[side],projection=m.projections[side],paneWidth=(this.width-CENTER)/2;
-    const first=Math.max(0,Math.floor(p.y/LINE)),last=Math.min(projection.length,Math.ceil((p.y+m.height)/LINE)+1),rows=[];
+    const editable=side==='R'&&this.editor.available(m.detail);
+    const extra=editable&&(!m.detail.newText||m.detail.newText.endsWith('\n'))?1:0;
+    const first=Math.max(0,Math.floor(p.y/LINE)),last=Math.min(projection.length+extra,Math.ceil((p.y+m.height)/LINE)+1),rows=[];
     for(let i=first;i<last;i++){
-      const row=projection.at(i),top=i*LINE-p.y;
+      const row=projection.at(i)||{kind:'line',line:projection.lines.length,row:i,text:''},top=i*LINE-p.y;
       if(row.kind==='fold'){
         rows.push(div().id(`split-fold-${side}-${row.id}`).absolute().left(0).top(top).w(paneWidth-BAR).h(LINE).px(8).flex().items_center().text_size(11).text_color(t.dim)
           .cursor_pointer().hover(s=>s.bg(t.hover)).on_click((_e,cx)=>{m.expand(row.id);m.blockIndex=null;cx.notify();}).child(`⋯ ${row.count} unchanged lines`));continue;
@@ -192,6 +212,7 @@ export class SplitView {
         .when(selected,e=>e.child(div().absolute().inset_0().bg(t.selection)))
         .child(div().absolute().left(0).top(0).w(GUTTER-4).h(LINE).pr(6).text_right().text_color(t.dim).child(String(row.line+1)))
         .child(div().absolute().left(GUTTER).top(0).w(m.width).h(LINE).overflow_hidden()
+          .when(Boolean(editable),e=>e.cursor_text().children(this.editor.paint(row.line,t)))
           .child(div().absolute().left(segment.column*this.charWidth-p.x).top(0).h(LINE).whitespace_nowrap().child(segment.text||' ')))
         .child(div().id(`split-comment-${side}-${row.line}`).absolute().left(GUTTER-17).top(2).w(14).h(16).text_color(t.muted).opacity(0)
           .hover(e=>e.opacity(1).bg(t.hover)).cursor_pointer().tooltip('Comment on this line')
@@ -229,7 +250,7 @@ export class SplitView {
         shapes.push(globalThis.window.paint_path(path,tone(block,t)).absolute().inset_0());
       }
       const action=connectorLayout(l,r,m.height);
-      if(action&&!this.host.stagedView){
+      if(action&&!this.host.stagedView&&!this.editor.draft){
         const captured={path:this.host.selected,block:block.id,token:m.detail.token,context:this.context};
         buttons.push(div().id(`split-revert-${block.id}`).absolute().left((CENTER-26)/2).top(action.top).w(26).h(action.height)
           .flex().items_center().justify_center().rounded(RADIUS.detail).bg(t.background)
@@ -268,9 +289,14 @@ export class SplitView {
       .child(div().flex_1()).child(div().text_size(11).text_color(t.dim).child(`${m.detail.blocks.length} ${m.detail.blocks.length===1?'change':'changes'}`));
     return v_flex().id('split-diff').flex_1().min_h(0).min_w(0).bg(t.background)
       .child(controls)
+      .when(Boolean(this.editor.active()&&this.editor.doc.conflict),e=>e.child(h_flex().h(26).gap(6).items_center()
+        .child(div().text_size(11).child('File changed on disk'))
+        .child(this.button('split-reload','Reload disk version','Discard the draft',cx=>this.editor.resolve('reload',cx),t))
+        .child(this.button('split-keep','Keep my version','Replace the disk version',cx=>this.editor.resolve('keep',cx),t))))
       .child(div().id('split-diff-viewport').flex_1().min_h(0).relative().overflow_hidden()
         .font_family(settings().font_family??'JetBrains Mono').text_size(12).line_height(`${LINE}px`).text_color(t.foreground)
-        .track_focus(h.diffFocus).on_key_down((event,cx)=>this.keyDown(event,cx))
+        .track_focus(h.diffFocus).on_key_down((event,cx)=>{if(!this.editor.focused)this.keyDown(event,cx);})
+        .when(Boolean(this.editor.active()),e=>e.child(this.editor.input()))
         .on_size_change((size,cx)=>this.measure(size,cx))
         .on_window_mouse_move((event,cx)=>this.move(event,cx)).on_window_mouse_up('left',(event,cx)=>this.release(event,cx))
         .child(div().absolute().top(0).left(0).opacity(0).whitespace_nowrap().child('MMMMMMMMMM')

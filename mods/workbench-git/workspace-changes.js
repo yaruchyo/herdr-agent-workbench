@@ -17,7 +17,10 @@ export async function scanMember(exec,member) {
     git(['rev-parse','--verify','-q','HEAD']),git(['diff','--cached','--raw','-z','--no-abbrev','--no-renames'])]);
   if(status.code||branch.code||index.code)throw Error(status.stderr||branch.stderr||index.stderr);
   const actualBranch=branch.stdout.trim()||'detached';
-  if(member.branch&&actualBranch!==member.branch)throw Error('Checkout branch changed; refresh workspace discovery');
+  if(member.branch&&actualBranch!==member.branch){
+    const error=Error('Checkout branch changed; refresh workspace discovery');
+    error.branchChanged=true;throw error;
+  }
   return {member,files:statusFiles(status.stdout,member),branch:actualBranch,head:head.code===0?head.stdout.trim():null,index:index.stdout};
 }
 export async function verifyMember(exec,snapshot,checkIndex=false) {

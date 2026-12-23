@@ -29,7 +29,8 @@ read [.agent/skills/herdr-run/SKILL.md](.agent/skills/herdr-run/SKILL.md).
 
 ## Behavior to preserve
 
-- Closing a project hides it and retains its sessions. Closing a terminal ends it.
+- Closing a project stops its managed services and retains agent and shell sessions.
+  Switching projects keeps services running. Closing a terminal ends it.
 - Project/checkout changes reuse sessions; new terminals start in the opened project.
 - Worktree selection is a review choice: Project stays rooted at the opened project
   and maps each repository folder to its selected checkout; Commit and previews

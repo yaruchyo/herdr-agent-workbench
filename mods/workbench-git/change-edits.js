@@ -1,4 +1,4 @@
-import { appHome, readTextFile, exec, setShared } from 'herdr';
+import { appHome, checking, readTextFile, exec, setShared, window } from 'herdr';
 import { activeWorkspaceKey } from './workspaces.js';
 import { markBlocks, wordParts } from './change-model.js';
 import { fileLines } from './diff.js';
@@ -25,6 +25,7 @@ export const changeEdits = {
       if(request!==this.detailRequest||root!==this.root||on!==this.on||path!==this.selected||root!==this.reviewLocation().cwd)return;
       if(this.details.get(path)?.token!==detail.token)this.copySelection=null;
       detail.stagedView=staged;this.details.set(path,detail);
+      this.splitView?.editor?.snapshot(detail,cx);
       const entry=this.rowsOf(detail.lines);
       for(const mode of ["split","unified"])entry[mode].rows=markBlocks(entry[mode].rows,detail.blocks);
       if(!detail.lines.length)entry.notice=staged?"No staged text changes":"No text changes";
@@ -39,14 +40,13 @@ export const changeEdits = {
     finally{if(request===this.detailRequest)this.detailLoading=false;cx.notify();}
   },
 
-  history() {
-    const key=this.reviewKey;
+  history(key=this.reviewKey) {
     if(!this.histories.has(key))this.histories.set(key,{undo:[],redo:[]});
     return this.histories.get(key);
   },
 
   performEdit(request,label,cx,historyDirection=null) {
-    if(this.busy||this.loading||this.detailLoading||!this.matchesReview())return;
+    if(this.busy||this.loading||this.detailLoading||!this.matchesReview()||this.splitView?.editor?.blocked(cx))return;
     const root=this.root,on=this.on,history=this.history(),top=this.top;
     if(this.workspace&&request.files){
       const targets=request.files.map(f=>({...f,target:this.workspace.file(f.path)}));
@@ -79,20 +79,84 @@ export const changeEdits = {
     this.performEdit({action:"undo",record},direction==="undo"?"Rollback undone":"Rollback redone",cx,direction);
   },
 
-  askRollback(cx) {
-    if(this.busy||!this.matchesReview())return;
-    const paths=[...(this.highlighted.size?this.highlighted:new Set(this.selected?[this.selected]:[]))];
-    if(!paths.length)return;
-    const root=this.root,on=this.on;
-    const selectedFiles=this.workspace?paths.map(p=>this.workspace.file(p)):null;
-    if(selectedFiles?.some(f=>!f||f.member.cwd!==root)){this.note="Select files from one checkout to roll back together.";cx.notify();return;}
-    this.rollbackDialog={paths,loading:true,root,on};
+  deleteTargets() {
+    if(this.on||window()?.platform!=="macos"||!this.highlighted.has(this.selected))return null;
+    const files=[];
+    for(const key of this.highlighted){
+      const file=this.byPath.get(key);
+      if(!file||file.member?.on)return null;
+      if(file.status==="D")continue;
+      files.push({root:file.member?.cwd||this.root,path:file.rawPath||key});
+    }
+    return files.length?files:null;
+  },
+
+  trashSelected(files,cx) {
+    if(checking()||this.busy||!files||this.splitView?.editor?.blocked(cx))return;
+    if(!this.matchesReview()||JSON.stringify(files)!==JSON.stringify(this.deleteTargets())){
+      this.note="Changes refreshed. Open the file menu again.";cx.notify();return;
+    }
+    this.busy=true;this.note=null;this.done=null;
     cx.spawn(async cx=>{
-      try{const result=await this.editorCall({action:"prepare",paths:selectedFiles?selectedFiles.map(f=>f.rawPath):paths},root,on);
-        if(selectedFiles)result.files=result.files.map(f=>({...f,path:selectedFiles.find(s=>s.rawPath===f.path)?.path||f.path}));
-        if(this.rollbackDialog?.root===root&&this.rollbackDialog.on===on&&this.root===root&&this.on===on){this.rollbackDialog.files=result.files;this.rollbackDialog.loading=false;}}
-      catch(error){this.note=String(error.message||error);this.rollbackDialog=null;}
+      try{
+        const result=await exec(`${appHome()}/mods/workbench-files/file-actions-macos`,
+          [JSON.stringify({action:"trashFiles",files})],{timeout:600000});
+        const value=JSON.parse(result.stdout||"{}");
+        if(result.code||value.count!==files.length)throw Error(value.error||result.stderr||"Could not move files to Trash.");
+        this.keepSelected=null;this.copySelection=null;this.highlighted.clear();
+        this.done=`Moved ${files.length} file${files.length===1?"":"s"} to Trash`;
+      }catch(error){this.note=String(error.message||error);}
+      finally{this.busy=false;setShared("agent-workbench.refresh",Date.now());this.refresh(cx);cx.notify();}
+    });cx.notify();
+  },
+
+  checkedFiles() {return this.files.filter(f=>f.staged==='all');},
+
+  askRollback(cx) {
+    if(checking()||this.busy||!this.matchesReview()||this.splitView?.editor?.blocked(cx))return;
+    const checked=this.checkedFiles();
+    if(!checked.length){this.note='Check files to roll back. Partially staged files are skipped.';cx.notify();return;}
+    const groups=new Map();
+    for(const file of checked){
+      const root=file.member?.cwd||this.root,on=file.member?file.member.on:this.on;
+      const key=`${on??''}:${root}`;
+      if(!groups.has(key))groups.set(key,{root,on,key,paths:[]});
+      groups.get(key).paths.push(file.rawPath||file.path);
+    }
+    const dialog={paths:checked.map(f=>f.path),groups:[...groups.values()],loading:true};
+    this.rollbackDialog=dialog;this.note=null;
+    cx.spawn(async cx=>{
+      try{
+        for(const group of dialog.groups){
+          if(this.rollbackDialog!==dialog)return;
+          const result=await this.editorCall({action:'prepare',checked:true,paths:group.paths},group.root,group.on);
+          group.files=result.files;
+        }
+        dialog.loading=false;
+      }catch(error){if(this.rollbackDialog===dialog){this.note=String(error.message||error);this.rollbackDialog=null;}}
       cx.notify();
+    });cx.notify();
+  },
+
+  confirmRollback(dialog,cx) {
+    if(checking()||this.rollbackDialog!==dialog||dialog.loading||this.busy||!this.matchesReview()||this.splitView?.editor?.blocked(cx))return;
+    this.rollbackDialog=null;
+    if(JSON.stringify(dialog.paths)!==JSON.stringify(this.checkedFiles().map(f=>f.path))){
+      this.note='Checked files changed. Review them and try again.';cx.notify();return;
+    }
+    this.busy=true;this.note=null;this.done=null;
+    cx.spawn(async cx=>{
+      let count=0;
+      try{
+        for(const {root,on,key,files} of dialog.groups){
+          const result=await this.editorCall({action:'rollback',files},root,on);
+          const history=this.history(key);history.undo.push(result.record);history.redo=[];
+          if(history.undo.length>50)history.undo.shift();
+          count+=files.length;
+        }
+        this.done=`Rolled back ${count} checked file${count===1?'':'s'}`;
+      }catch(error){this.note=(count?`Rolled back ${count} of ${dialog.paths.length} files. `:'')+String(error.message||error);}
+      finally{this.busy=false;setShared('agent-workbench.refresh',Date.now());this.refresh(cx);cx.notify();}
     });cx.notify();
   },
 };

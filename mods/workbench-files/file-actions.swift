@@ -72,6 +72,31 @@ func copyItem(_ source: URL, into directory: URL, duplicate: Bool) throws -> URL
 
 func perform(_ request: [String: Any]) throws -> [String: Any] {
     let action = request["action"] as? String ?? ""
+    if action == "trashFiles", let files = request["files"] as? [[String: String]] {
+        // Commit rows may represent submodules or stale paths. Never trash a directory
+        // or follow a replaced parent symlink outside the selected checkout.
+        let targets = try files.map { file -> (URL, String) in
+            let root = try url(file["root"] ?? "").resolvingSymlinksInPath()
+            let relative = file["path"] ?? ""
+            let parts = relative.components(separatedBy: "/")
+            guard !parts.contains(where: { ["", ".", "..", ".git"].contains($0.lowercased()) }), !relative.contains("\0") else {
+                throw ActionError("Invalid checkout path: \(relative)")
+            }
+            let target = root.appendingPathComponent(relative, isDirectory: false)
+            let parent = target.deletingLastPathComponent()
+            var info = stat()
+            guard parent.resolvingSymlinksInPath().path == parent.path,
+                  lstat(target.path, &info) == 0, [S_IFREG, S_IFLNK].contains(info.st_mode & S_IFMT) else {
+                throw ActionError("Cannot move \(relative) to Trash. Refresh the file list.")
+            }
+            return (target, try identity(target.path))
+        }
+        for (target, token) in targets {
+            try verify(target.path, token)
+            try fm.trashItem(at: target, resultingItemURL: nil)
+        }
+        return ["count": targets.count]
+    }
     // A named board lets integration tests exercise clipboard round trips without
     // replacing the person's general clipboard. The mod always uses general.
     let board = (request["pasteboard"] as? String).map { NSPasteboard(name: .init($0)) } ?? .general

@@ -1,4 +1,5 @@
-import {exec,setShared,shared} from 'herdr';
+import {exec,setShared,shared,watchFolder} from 'herdr';
+import {refreshRepositories} from './repositories.js';
 import {activeWorkspace,activeWorkspaceKey} from './workspaces.js';
 import {scanMember,verifyMember,commitWorkspace,pushMember,changeKey,READ} from './workspace-changes.js';
 import {gitExec} from './git-exec.js';
@@ -15,31 +16,80 @@ export class WorkspaceChanges {
     const snapshot=member&&this.snapshots.get(member.cwd);
     host.branch=snapshot?.branch||member?.branch||'';host.hasHead=Boolean(snapshot?.head);host.head=snapshot?.head||'';
   }
+  stopWatching(){
+    const watches=this.watches;
+    this.watches=null;
+    for(const pending of watches?.values()||[])pending.cancel();
+  }
+  watch(cx){
+    const watches=this.watches=new Map();
+    const listen=async dir=>{
+      if(!dir||watches.has(dir)||watches.size>=24)return;
+      try{
+        while(this.watches===watches){
+          const pending=watchFolder(dir);watches.set(dir,pending);
+          const paths=await pending;
+          if(this.watches!==watches||!paths.length)return;
+          this.host.stale=true;
+        }
+      }catch{/* The periodic scan also covers unavailable watches. */}
+    };
+    // Leave capacity in the app's shared watch pool for Project and other panels.
+    const local=(activeWorkspace()?.members||[]).filter(m=>!m.on).slice(0,24);
+    for(const member of local){
+      cx.spawn(()=>listen(member.cwd));
+      // A linked checkout's index and HEAD live outside the working folder.
+      if(!member.general)cx.spawn(async()=>{
+        try{
+          const r=await exec('git',['rev-parse','--absolute-git-dir'],{cwd:member.cwd,timeout:5000});
+          const dir=r.stdout.trim();
+          if(!r.code&&!dir.startsWith(member.cwd+'/'))await listen(dir);
+        }catch{/* Fall back to the periodic scan. */}
+      });
+    }
+  }
   follow(cx){
-    if(this.current())return;
-    const h=this.host;
-    if(h.busy)return;
-    this.context=activeWorkspaceKey();this.snapshots.clear();this.retained=null;
-    h.forget();h.root=null;h.message='';h.textarea.set_value('');h.setFiles([],new Map());
-    h.error=null;h.note=null;h.done=null;h.detailError=null;h.detailLoading=false;
-    h.pendingWatch?.cancel();h.watched=null;
-    this.refresh(cx);
+    const h=this.host,changed=!this.current(),visible=h.shown();
+    if(changed&&!h.busy){
+      this.stopWatching();h.splitView?.editor?.leave(cx);
+      this.context=activeWorkspaceKey();this.snapshots.clear();this.retained=null;
+      this.generation=(this.generation||0)+1;h.loading=false;this.discoveryAt=0;
+      h.forget();h.root=null;h.message='';h.textarea.set_value('');h.setFiles([],new Map());
+      h.error=null;h.note=null;h.done=null;h.detailError=null;h.detailLoading=false;
+      h.again=true;cx.notify();
+    }
+    if(!visible){if(this.watches)this.stopWatching();return;}
+    if(!this.watches&&!h.busy){this.watch(cx);h.again=true;}
+    const blocked=shared('agent-workbench.git-busy');
+    if(blocked||h.busy){h.again=true;return;}
+    const age=Date.now()-h.loadedAt;
+    if(!h.loading&&(h.again||(h.stale&&age>=750)||age>=10000))this.refresh(cx);
   }
   refresh(cx){
     const h=this.host;
     if(h.loading||h.busy||shared('agent-workbench.git-busy')){h.again=true;return;}
-    const workspace=activeWorkspace(),key=activeWorkspaceKey();
+    const workspace=activeWorkspace(),key=activeWorkspaceKey(),generation=this.generation;
     if(this.context!==key){this.follow(cx);return;}
     h.loading=true;h.again=false;h.loadedAt=Date.now();h.stale=false;
     cx.spawn(async cx=>{
       try{
         const snapshots=[],errors=[];
+        let branchChanged=false;
         await mapConcurrent(workspace?.members||[],3,async member=>{
-          try{snapshots.push(await scanMember(exec,member));}catch(error){errors.push(`${member.name}: ${error.message||error}`);}
+          if(generation!==this.generation)return;
+          try{snapshots.push(await scanMember(exec,member));}catch(error){
+            if(error.branchChanged)branchChanged=true;
+            errors.push(`${member.name}: ${error.message||error}`);
+          }
         });
-        if(key!==activeWorkspaceKey())return;
+        if(generation!==this.generation||key!==activeWorkspaceKey())return;
+        if(branchChanged&&Date.now()-this.discoveryAt>=10000){
+          this.discoveryAt=Date.now();refreshRepositories();
+        }
         this.snapshots=new Map(snapshots.map(s=>[s.member.cwd,s]));
+        const previous=this.file(h.keepSelected);
         this.retained=new Map(h.files.map(f=>[f.path,f]));
+        if(previous)this.retained.set(previous.path,previous);
         const files=snapshots.flatMap(s=>s.files).sort((a,b)=>a.member.name.localeCompare(b.member.name)||a.rawPath.localeCompare(b.rawPath));
         h.setFiles(files,new Map());this.selectTarget();
         h.progress=null;
@@ -48,13 +98,20 @@ export class WorkspaceChanges {
         h.limited=false;
         setShared('agent-workbench.git-context',{workspace:workspace?.name,checkouts:workspace?.members.map(m=>m.cwd)||[],files:files.length,errors});
         if(h.selected)await h.loadDetail(h.selected,cx);
-      }catch(error){if(key===activeWorkspaceKey())h.error=String(error.message||error);}
-      finally{h.loading=false;if(this.queues.size)this.drain(cx);else if(h.again||key!==activeWorkspaceKey()){h.again=false;this.refresh(cx);}cx.notify();}
+      }catch(error){if(generation===this.generation&&key===activeWorkspaceKey())h.error=String(error.message||error);}
+      finally{
+        if(generation===this.generation){
+          h.loading=false;
+          if(this.queues.size)this.drain(cx);
+          else if(h.again||key!==activeWorkspaceKey())this.follow(cx);
+          cx.notify();
+        }
+      }
     });
   }
   stage(keys,add,cx){
     const h=this.host;
-    if(!this.current()||(!this.queues.size&&(h.busy||shared('agent-workbench.git-busy'))))return;
+    if(!this.current()||(!this.queues.size&&(h.busy||shared('agent-workbench.git-busy')))||h.splitView?.editor?.blocked(cx))return;
     for(const key of keys){const file=this.file(key);if(!file||!this.snapshots.has(file.member.cwd))continue;
       let queue=this.queues.get(file.member.cwd);
       if(!queue){queue=new StagingQueue(file.member.cwd,file.member.on,h.files.filter(f=>f.member.cwd===file.member.cwd).map(f=>({...f,path:f.rawPath})));this.queues.set(file.member.cwd,queue);}
@@ -100,7 +157,7 @@ export class WorkspaceChanges {
   }
   commit(cx,push){
     const h=this.host,message=h.message.trim();
-    if(!message||h.busy||h.loading||!this.current()||shared('agent-workbench.git-busy'))return;
+    if(!message||h.busy||h.loading||!this.current()||shared('agent-workbench.git-busy')||h.splitView?.editor?.blocked(cx))return;
     const selected=[...this.snapshots.values()].filter(s=>s.files.some(f=>f.staged!=='none'));
     const workspace=activeWorkspace(),context=this.context;
     if(!selected.length)return;

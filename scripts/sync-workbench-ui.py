@@ -28,6 +28,8 @@ geometry_js += 'export const FILE_TABS = TABS;\n'
 if not geometry['workspace']['minLeft'] <= geometry['workspace']['initialLeft'] <= geometry['workspace']['maxLeft']:
     raise SystemExit('workspace initialLeft must be inside minLeft/maxLeft')
 outputs = {home / 'ui/geometry.js': geometry_js}
+outputs[home/'mods/workbench-git/documents.js'] = '// GENERATED from workbench-files/documents.js; run scripts/sync-workbench-ui.py.\n' + (home/'mods/workbench-files/documents.js').read_text()
+outputs[home/'mods/workbench-git/LICENSE-APACHE.txt'] = (home/'mods/workbench-files/LICENSE-APACHE.txt').read_text()
 for mod in mods:
     outputs[home / 'mods' / mod / 'geometry.js'] = geometry_js
 for mod in ['workbench-files', 'workbench-nav', 'workbench-agents', 'workbench-git', 'workbench-branches']:

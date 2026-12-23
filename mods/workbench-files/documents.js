@@ -36,11 +36,11 @@ export class Documents {
     this.docs.set(id, doc);
     return doc;
   }
-  async load(doc) {
+  async load(doc, snapshot = undefined) {
     if (doc.loaded || doc.loadPromise) return doc.loadPromise;
     doc.loadPromise = (async () => {
       try {
-        const disk = await this.read(doc.file, doc.on);
+        const disk = snapshot === undefined ? await this.read(doc.file, doc.on) : snapshot;
         if (disk !== null && (disk.includes('\0') || byteLength(disk) > MAX_BYTES)) throw Error('Binary or oversized file — text editing is unavailable (limit: 1 MiB).');
         let draft;
         try { draft = JSON.parse(this.storage.getItem(this.draftKey(doc)) || 'null'); } catch {}

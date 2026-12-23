@@ -12,6 +12,7 @@ const source = `
   export const appHome = () => '/fixture-home';
   export const home = () => '/fixture-home';
   export const readTextFile = (...args) => globalThis.testHerdr.readTextFile(...args);
+  export const writeTextFile = (...args) => globalThis.testHerdr.writeTextFile(...args);
   export const agents = () => globalThis.testHerdr.agents;
   export const knownAgents = (...args) => globalThis.testHerdr.knownAgents(...args);
   export const hc = (...args) => globalThis.testHerdr.hc(...args);
@@ -39,7 +40,7 @@ const ui = `
   export const div = none, svg = none, image = none, Background = {}, PathBuilder = {}, View = class {};
   export const h_flex = none, v_flex = none, h_resizable = none, v_resizable = none, resizable_panel = none,
     v_virtual_list = none, InputState = {}, Input = {}, ScrollHandle = {}, Popup = {},
-    VirtualListScrollHandle = {}, Scrollbar = {}, TextareaState = {}, Textarea = {};
+    VirtualListScrollHandle = {}, Scrollbar = {}, TextareaState = {}, Textarea = {}, EditorState = {}, Editor = {};
 `;
 registerHooks({
   resolve(specifier, context, nextResolve) {
