@@ -1,10 +1,12 @@
 // Project tree and autosaving tabbed editor pinned to the workbench review checkout.
 import { View, div, svg } from "gpui-kit";
-import { RADIUS } from "./geometry.js";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
+import { RADIUS, WORKSPACE } from "./geometry.js";
+import { v_flex, h_flex, ScrollHandle, Input, InputState } from "gpui-base";
 import { exec, watchFolder, theme, window, shared, checking, settings } from "herdr";
 import { EditorArea } from "./editor.js";
 import { FileActions } from "./file-actions.js";
+import { fileIcon } from './file-icons.js';
+import { createContextMenu } from "./context-menu.js";
 import { panelShell, panelHeader, workspaceFrame, workspaceColumns, compactReview } from "./panel.js";
 import { workspaceLocation } from "./workspaces.js";
 
@@ -116,6 +118,54 @@ async function directory(path, on) {
   return out;
 }
 
+const SEARCH_KINDS = [["files", "Files"], ["folders", "Folders"], ["contents", "Contents"]];
+
+// Searches the selected checkout of each project repository, including collapsed
+// folders. Git lists tracked and untracked files without ignored ones. Returns
+// project-relative path → whether it is a folder.
+export async function searchProject(context, repositories, query, kinds) {
+  const relative = root => root === context.cwd ? '' : inside(root, context.cwd) ? root.slice(context.cwd.length + 1) : null;
+  const roots = repositories.map(repo => relative(repo.root)).filter(root => root !== null);
+  if (!roots.length) roots.push('');
+  const needle = query.toLowerCase(), matches = new Map(), seen = new Set();
+  const named = path => path.slice(path.lastIndexOf('/') + 1).toLowerCase().includes(needle);
+  await Promise.all(roots.map(async root => {
+    const prefix = root ? `${root}/` : '';
+    const git = async args => {
+      const result = await exec("git", ["--no-optional-locks", ...args], { cwd: physicalPath(context, root), on: context.on });
+      if (result.code > 1) throw new Error(result.stderr.trim() || "Search failed");
+      // Nested repositories report their own files.
+      return result.stdout.split("\0").filter(path => path && !path.endsWith('/')).map(path => prefix + path)
+        .filter(path => !roots.some(other => other.length > root.length && inside(path, other)));
+    };
+    if (kinds.files || kinds.folders) for (const file of await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])) {
+      if (kinds.files && named(file)) matches.set(file, false);
+      if (kinds.folders) for (let folder = parentPath(file); folder && !seen.has(folder); folder = parentPath(folder)) {
+        seen.add(folder);
+        if (named(folder)) matches.set(folder, true);
+      }
+    }
+    if (kinds.contents) for (const file of await git(["grep", "-z", "-l", "-I", "-i", "-F", "--untracked", "-e", query])) matches.set(file, false);
+  }));
+  return matches;
+}
+
+// Matches plus their parent folders, in the same shape as the browsed tree.
+export function searchTree(matches) {
+  const entries = new Map(), folders = new Set(), added = new Set();
+  for (const [path, dir] of matches) {
+    for (let child = path, folder = dir; child && !added.has(child); child = parentPath(child), folder = true) {
+      added.add(child);
+      const parent = parentPath(child);
+      if (!entries.has(parent)) entries.set(parent, []);
+      entries.get(parent).push({ name: child.slice(parent ? parent.length + 1 : 0), dir: folder });
+      if (parent) folders.add(parent);
+    }
+  }
+  for (const rows of entries.values()) rows.sort(entryOrder);
+  return { entries, folders };
+}
+
 export default class Files extends View {
   init(_props, cx) {
     this.treeFocus=cx.focus_handle();this.cursor=0;
@@ -125,6 +175,10 @@ export default class Files extends View {
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.editor = new EditorArea(this, cx);
     this.actions = new FileActions(this, cx);
+    this.search = null; this.searchKinds = { files: true, folders: true, contents: false };
+    this.searchInput = InputState.new({ placeholder: "Search project…" });
+    this.searchInput.on("change", (_e, cx) => this.runSearch(cx));
+    this.filterMenu = false; this.filterFocus = cx.focus_handle(); this.filterPopup = createContextMenu(WORKSPACE.outerInset);
     if (checking()) return;
     this.refresh(cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
@@ -257,6 +311,7 @@ export default class Files extends View {
       this.pending = new Set(); this.marks = {}; this.file = null; this.error = null; this.limited = false;
       this.loading = false;
       this.editor.activate(at, cx);
+      if (this.search) this.runSearch(cx);
     }
     const context = this.context;
     const now = Date.now();
@@ -323,7 +378,75 @@ export default class Files extends View {
     });
   }
 
+  // The tree on screen: search results while searching, otherwise the browsed folders.
+  tree() {
+    return this.search ? this.search.results || { entries: new Map(), folders: new Set() } : this;
+  }
+
+  runSearch(cx) {
+    const text = this.searchInput.value().trim(), context = this.context;
+    const previous = this.search?.context === context ? this.search.results : null;
+    const request = this.search = text ? { text, context, results: previous, loading: Boolean(context?.cwd) } : null;
+    cx.notify();
+    if (!request?.loading) return;
+    cx.spawn(async cx => {
+      await cx.sleep(200);
+      if (this.search !== request) return;
+      let results = null, error = null;
+      try {
+        const repositories = shared("agent-workbench.repositories")?.[context.space]?.repositories || [];
+        results = searchTree(await searchProject(context, repositories, text, this.searchKinds));
+      } catch (e) { error = String(e.message || e); }
+      if (this.search !== request || !this.current(context)) return;
+      Object.assign(request, { results: results || request.results, error, loading: false });
+      cx.notify();
+    });
+  }
+
+  toggleSearchKind(kind, cx) {
+    const kinds = { ...this.searchKinds, [kind]: !this.searchKinds[kind] };
+    if (!Object.values(kinds).some(Boolean)) return;
+    this.searchKinds = kinds;
+    this.runSearch(cx);
+  }
+
+  toolbarDropdown(t, id, label, icon, open, show, enabled = true) {
+    const color = open ? t.foreground : t.muted;
+    return h_flex().id(id).h(24).px(4).gap(2).flex_none().items_center().rounded(RADIUS.control)
+      .tooltip(label).text_color(color).when(open,e=>e.bg(t.selected))
+      .when(enabled,e=>e.cursor_pointer().hover(s=>s.bg(open?t.selected:t.hover))
+        .on_mouse_down('left',(event,cx)=>{
+          // Use the rendered state: outside dismissal can fire before this press.
+          this.actions.dismiss(cx,false);
+          this.filterMenu=false;
+          if(open){this.treeFocus.focus();cx.notify();return;}
+          this.dropdownAnchor=event?.bounds;
+          show(event,cx);
+        }))
+      .child(icon.text_color(color))
+      .child(svg('mods/workbench-nav/icons/triangleDown.svg').size(6).text_color(color));
+  }
+
+  filterMenuPanel(t) {
+    const dismiss = cx => { this.filterMenu = false; cx.notify(); };
+    return v_flex().id("project-search-menu").p(6).gap(2).rounded(RADIUS.panel).bg(t.popover).border_1().border_color(t.border).shadow_lg()
+      .text_size(12).text_color(t.foreground).track_focus(this.filterFocus)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_mouse_down_out((_e, cx) => dismiss(cx))
+      .on_key_down((e, cx) => { if (e.key === "escape") { cx.stop_propagation(); dismiss(cx); } })
+      .children(SEARCH_KINDS.map(([kind, label]) => h_flex().id(`project-search-${kind}`).h(28).px(6).gap(8).items_center().whitespace_nowrap()
+        .rounded(RADIUS.control).cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => this.toggleSearchKind(kind, cx))
+        .child(div().size(16).flex_none().rounded(RADIUS.checkbox).border_1().flex().items_center().justify_center()
+          .border_color(this.searchKinds[kind] ? t.foreground : t.input)
+          .when(this.searchKinds[kind], e => e.bg(t.foreground).child(svg("mods/workbench-git/check.svg").size(11).text_color(t.background))))
+        .child(label)));
+  }
+
   toggle(path, cx) {
+    if (this.search) {
+      const folders = this.tree().folders;
+      if (folders.has(path)) folders.delete(path); else folders.add(path);
+      cx.notify(); return;
+    }
     if (this.context) this.context.treeRevision = (this.context.treeRevision || 0) + 1;
     if (this.folders.has(path)) {
       for (const folder of [...this.folders]) if (folder === path || folder.startsWith(path + "/")) {
@@ -347,12 +470,75 @@ export default class Files extends View {
 
   physical(path) { return physicalPath(this.context, path); }
   logical(file) { return logicalPath(this.context, file); }
+  // Editor tab activation and plain tree clicks both start a fresh selection.
+  set file(path) {
+    this.anchor = this.lead = path;
+    this.selectedPaths = new Set(path ? [path] : []);
+  }
+  get file() { return this.lead; }
+  selectedRow() { return this.visibleRows?.find(row => row.path === this.file); }
+  extendSelection(path, event, cx) {
+    const {shift,platform}=event.modifiers||{};
+    if(!shift&&!platform)return false;
+    cx.stop_propagation();this.treeFocus.focus();
+    const rows=this.visibleRows,index=rows.findIndex(row=>row.path===path);
+    const start=rows.findIndex(row=>row.path===this.anchor);
+    this.cursor=index;
+    if(shift && start>=0){
+      if(!platform)this.selectedPaths.clear();
+      for(const row of rows.slice(Math.min(start,index),Math.max(start,index)+1))this.selectedPaths.add(row.path);
+    }else{
+      this.anchor=path;
+      if(platform&&this.selectedPaths.has(path))this.selectedPaths.delete(path);
+      else this.selectedPaths.add(path);
+    }
+    this.lead=this.selectedPaths.has(path)?path:[...this.selectedPaths].at(-1)||null;
+    cx.notify();return true;
+  }
+  selectAll(cx) {
+    this.selectedPaths=new Set(this.visibleRows.map(row=>row.path));
+    this.anchor=this.lead=this.visibleRows[this.cursor]?.path||this.visibleRows[0]?.path||null;
+    cx.stop_propagation();cx.notify();
+  }
+  selectRow(path, cx) {
+    this.file = path;
+    this.cursor = this.visibleRows.findIndex(row => row.path === path);
+    this.treeFocus.focus();cx.notify();
+  }
+  createMenu(event, cx) {
+    const row = this.selectedRow();
+    const folder = !row ? '' : row.dir ? row.path : parentPath(row.path);
+    this.actions.show(folder, true, cx, event, true);
+  }
   show(path, cx) {
     if (!path || !cx) return;
     this.editor.open(path.startsWith("/") ? path : this.physical(path), cx);
   }
+  deletedPaths(paths,cx) {
+    this.file=null;
+    this.queueTreeRefresh(paths);
+    this.context.catchUp=true;
+    this.refresh(cx);
+    if(this.search)this.runSearch(cx);
+    cx.notify();
+  }
   fileActionCompleted(menu, action, result, cx) {
     const source = menu.relative, destination = result.path ? this.logical(result.path) : null;
+    const created = action === 'new-file' || action === 'new-folder';
+    if (created) {
+      if (this.search) { this.searchInput.set_value(''); this.search = null; }
+      for (let folder=source; folder; folder=parentPath(folder)) {
+        this.folders.add(folder);
+        this.context.dirtyFolders.add(folder);
+      }
+      const siblings = this.entries.get(source) || [];
+      const name = destination.split('/').pop();
+      if (!siblings.some(entry=>entry.name===name)) {
+        this.entries.set(source,[...siblings,{name,dir:action==='new-folder'}].sort(entryOrder));
+      }
+      this.file = destination;
+      this.cursorPath = destination;
+    }
     const cursorPath = this.visibleRows?.[this.cursor]?.path;
     if (action === 'rename' || action === 'delete') {
       const remap = path => path === source || path.startsWith(source + '/') ? action === 'delete' ? null : destination + path.slice(source.length) : path;
@@ -375,8 +561,21 @@ export default class Files extends View {
     this.queueTreeRefresh(affected);
     this.context.catchUp = true; this.context.dirtyAt = Date.now() + 1;
     this.refresh(cx);
+    if (this.search) this.runSearch(cx);
     cx.notify();
     if (action === 'rename' || action === 'duplicate') this.revealFile(result.path,cx);
+    if (created) {
+      if (action === 'new-file') this.show(result.path,cx);
+      this.scrollToPath(destination,cx);
+    }
+  }
+  scrollToPath(path,cx) {
+    const context=this.context;
+    cx.timer.after(30,cx=>{
+      if(!this.current(context)||this.file!==path)return;
+      const index=this.visibleRows.findIndex(row=>row.path===path);
+      if(index>=0){this.cursor=index;this.treeScroll.scroll_to_item(index);cx.notify();}
+    });
   }
   revealFile(file,cx) {
     const context=this.context,path=this.logical(file);
@@ -390,34 +589,43 @@ export default class Files extends View {
           folder=folder?`${folder}/${part}`:part;this.folders.add(folder);await this.loadFolder(folder,context);
         }
         if(!this.current(context))return;
-        this.file=path;this.treeFocus.focus();cx.notify();
-        cx.timer.after(30,cx=>{
-          if(!this.current(context))return;
-          const index=this.visibleRows.findIndex(row=>row.path===path);
-          if(index>=0){this.cursor=index;this.treeScroll.scroll_to_item(index);cx.notify();}
-        });
+        this.selectRow(path,cx);this.scrollToPath(path,cx);
       } catch(error){this.error=String(error);cx.notify();}
     });
   }
 
   rows(prefix, depth, out, t) {
     if (out.length >= TOTAL || depth > 40) return out;
-    for (const entry of this.entries.get(prefix) ?? []) {
+    const { entries, folders } = this.tree();
+    for (const entry of entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
-      const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), real = this.physical(path);
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = folders.has(path), real = this.physical(path);
       this.visibleRows.push({path,dir:entry.dir});
-      const row = h_flex().id(`file-${path}`).h(24).flex_none().pl(8 + depth * 16).pr(8).gap(5).items_center().rounded(RADIUS.control).cursor_pointer().bg(this.file===path?t.selected:t.background).hover(s => s.bg(this.file===path?t.selected:t.hover))
+      const selected=this.selectedPaths?.has(path);
+      const row = h_flex().id(`file-${path}`).h(24).flex_none().pl(8 + depth * 16).pr(8).gap(5).items_center()
+        .when(!selected,e=>e.rounded(RADIUS.control))
+        .cursor_pointer().bg(selected?t.selected:t.background).hover(s => s.bg(selected?t.selected:t.hover))
         .when(real !== `${this.root}/${path}`, e => e.tooltip(real))
-        .when(entry.dir,e=>e.on_click((_e,cx)=>{this.treeFocus.focus();this.cursor=this.visibleRows.findIndex(r=>r.path===path);this.toggle(path,cx);}))
-        .when(!entry.dir,e=>e.on_mouse_down("left",(event,cx)=>{
-          this.cursor=this.visibleRows.findIndex(r=>r.path===path);
-          this.editor.startDrag(this.physical(path),null,event,cx,true);
-        }))
+        .on_mouse_down('left',(event,cx)=>{
+          if(this.extendSelection(path,event,cx))return;
+          this.selectRow(path,cx);
+          if(entry.dir){cx.stop_propagation();this.toggle(path,cx);}
+          else this.editor.startDrag(this.physical(path),null,event,cx,true);
+        })
         .child(entry.dir ? svg(`mods/workbench-nav/icons/${open ? "chevronDown" : "chevronRight"}.svg`).size(16).flex_none().text_color(t.dim) : div().w(16).flex_none())
-        .child(svg(`mods/workbench-nav/icons/${entry.dir ? "folder" : "file"}.svg`).size(16).flex_none().text_color(t.muted))
+        .child(entry.dir ? svg('mods/workbench-nav/icons/folder.svg').size(16).flex_none().text_color(t.muted) : fileIcon(path,t))
         .child(div().flex_1().min_w(0).truncate().child(entry.name));
       out.push(this.actions ? this.actions.target(path,entry.dir,row) : row);
       if (entry.dir && open) this.rows(path, depth + 1, out, t);
+    }
+    // Join adjacent highlights in display order, including across folder boundaries.
+    if (depth === 0 && this.selectedPaths?.size) {
+      const selected = i => this.selectedPaths.has(this.visibleRows[i]?.path);
+      for (let i=0; i<out.length; i++) {
+        if (!selected(i)) continue;
+        if (!selected(i-1)) out[i].rounded_t(RADIUS.control);
+        if (!selected(i+1)) out[i].rounded_b(RADIUS.control);
+      }
     }
     return out;
   }
@@ -442,27 +650,57 @@ export default class Files extends View {
     if(this.reviewCompact)this.compactCursorPath=cursorPath;
     else this.compactCursorPath=null;
     this.cursorPath = null; this.visibleRows=[];
-    const header = panelHeader("project-tree-header", t).px(10).gap(5)
-        .child(div().flex_1().min_w(0).truncate().font_semibold().tooltip(this.root||"")
-          .child([this.root?.replace(/[\\/]+$/, "").split(/[\\/]/).pop(), review?.workspace && review.name].filter(Boolean).join(" · ")))
+    const shown = this.tree(), empty = !shown.entries.get("")?.length;
+    const notice = this.search ? this.search.error || (empty ? (this.search.loading ? "Searching…" : "No matches") : null)
+      : this.error || (empty ? (this.loading && !this.entries.has("") ? "Loading files…" : this.root ? "No files" : "Select a worktree") : null);
+    const createOpen = Boolean(this.actions.menu?.createOnly && !this.actions.menu.prompt);
+    const header = panelHeader("project-tree-header", t).px(6).gap(4)
+        .child(div().flex_1().min_w(0).h(24).px(6).border_1().border_color(t.input).rounded(RADIUS.control)
+          .child(Input.new(this.searchInput).size_full().text_size(12)))
+        .child(this.toolbarDropdown(t,'project-search-filter','Search in',svg('mods/workbench-nav/icons/filter.svg').size(12),
+          this.filterMenu,(event,cx)=>{this.filterPopup.open(event);this.filterMenu=true;this.filterFocus.focus();cx.notify();}))
         .child(div().id("project-collapse").size(24).flex_none().flex().items_center().justify_center().rounded(RADIUS.control).tooltip("Collapse All").cursor_pointer().hover(e=>e.bg(t.hover))
-          .on_click((_e,cx)=>{this.folders.clear();if(this.context)this.context.treeRevision=(this.context.treeRevision||0)+1;cx.notify();}).child(svg("mods/workbench-nav/icons/collapseAll.svg").size(16).text_color(t.muted)));
+          .on_click((_e,cx)=>{this.tree().folders.clear();if(this.context)this.context.treeRevision=(this.context.treeRevision||0)+1;cx.notify();}).child(svg("mods/workbench-nav/icons/collapseAll.svg").size(16).text_color(t.muted)))
+        .child(this.toolbarDropdown(t,'project-create','New File or Folder',div().text_size(17).child('+'),
+          createOpen,(event,cx)=>this.createMenu(event,cx),Boolean(this.root && !this.on && window()?.platform==='macos')));
     const tree = panelShell("project-tree-panel", t)
       .child(this.actions ? this.actions.target('',true,header) : header)
-       .when(!this.reviewCompact,e=>e.child(v_flex().id("workbench-files-tree").flex_1().min_h(0).rounded(RADIUS.panel).overflow_y_scrollbar().p(6).track_focus(this.treeFocus).track_scroll(this.treeScroll)
+        .when(!this.reviewCompact,e=>e.child(v_flex().id("workbench-files-tree").flex_1().min_h(0).rounded(RADIUS.panel).overflow_y_scrollbar().p(6).track_focus(this.treeFocus).track_scroll(this.treeScroll)
+         .on_mouse_down('left',(_event,cx)=>this.selectRow(null,cx))
+         .on_mouse_down('right',(event,cx)=>{
+           if(this.actions.rowPress){this.actions.rowPress=false;return;}
+           this.selectRow(null,cx);this.actions.show('',true,cx,event);
+         })
          .on_key_down((e,cx)=>{
+           if(e.keystroke==='cmd-a'||(e.key==='a'&&e.modifiers?.platform)){this.selectAll(cx);return;}
            if(e.key==='f10'&&e.modifiers?.shift){this.actions?.showSelected(cx);cx.stop_propagation();return;}
-          if(e.key==="up"||e.key==="down"){this.cursor=Math.max(0,Math.min(this.visibleRows.length-1,this.cursor+(e.key==="down"?1:-1)));const row=this.visibleRows[this.cursor];if(row&&!row.dir)this.show(row.path,cx);cx.stop_propagation();}
-          else if(["left","right","enter"].includes(e.key)){const row=this.visibleRows[this.cursor];if(row?.dir){if(e.key==="enter"||(e.key==="right"&&!this.folders.has(row.path))||(e.key==="left"&&this.folders.has(row.path)))this.toggle(row.path,cx);}else if(row)this.show(row.path,cx);cx.stop_propagation();}
+          if(e.key==="up"||e.key==="down"){this.cursor=Math.max(0,Math.min(this.visibleRows.length-1,this.cursor+(e.key==="down"?1:-1)));const row=this.visibleRows[this.cursor];if(row)this.selectRow(row.path,cx);if(row&&!row.dir)this.show(row.path,cx);cx.stop_propagation();}
+          else if(["left","right","enter"].includes(e.key)){const row=this.visibleRows[this.cursor],folders=this.tree().folders;if(row?.dir){if(e.key==="enter"||(e.key==="right"&&!folders.has(row.path))||(e.key==="left"&&folders.has(row.path)))this.toggle(row.path,cx);}else if(row)this.show(row.path,cx);cx.stop_propagation();}
         }).children(this.rows("", 0, [], t))
-       .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(11).text_color(t.dim).child(this.error || (this.loading && !this.entries.has("") ? "Loading files…" : this.root ? "No files" : "Select a worktree"))))
-       .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))));
+       .when(Boolean(notice), el => el.child(div().p(8).text_size(11).text_color(t.dim).child(notice)))
+       .when(!this.search && this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))));
     const preview = this.editor.render(cx);
     const cursorIndex = this.visibleRows.findIndex(row => row.path === cursorPath);
-    if(!this.reviewCompact)this.cursor = cursorIndex >= 0 ? cursorIndex : Math.max(0, Math.min(this.cursor, this.visibleRows.length - 1));
+    if(!this.reviewCompact){
+      this.cursor = cursorIndex >= 0 ? cursorIndex : Math.max(0, Math.min(this.cursor, this.visibleRows.length - 1));
+      if(this.selectedPaths?.size>1){
+        const visible=new Set(this.visibleRows.map(row=>row.path));
+        for(const path of this.selectedPaths)if(!visible.has(path))this.selectedPaths.delete(path);
+        if(!visible.has(this.lead))this.lead=[...this.selectedPaths].at(-1)||null;
+      }
+    }
     return workspaceFrame("workbench-files", t).overflow_hidden().relative()
       .track_focus(this.editor.dragHandle)
       .when(Boolean(this.actions),e=>e.on_mouse_down("right",(event,cx)=>this.actions.popup.position(event,cx)).child(this.actions.layer(t)))
+      .on_mouse_down("left",(event,cx)=>{
+        const button=this.dropdownAnchor;this.dropdownAnchor=null;
+        const popup=this.filterMenu?this.filterPopup:this.actions.popup;
+        if(button && event.bounds){
+          const local_position={x:button.x-event.bounds.x,y:button.y+button.height-event.bounds.y};
+          popup.position({...event,local_position},cx);
+        }else popup.position(event,cx);
+      })
+      .child(this.filterPopup.layer("project-search-popup", this.filterMenu ? this.filterMenuPanel(t) : null))
       .on_key_down((event,cx)=>{if(event.key==="escape"&&this.editor.drag){cx.stop_propagation();this.editor.cancelDrag(cx);}})
       .on_window_mouse_move((event,cx)=>this.editor.updateDrag(event,cx))
       .on_window_mouse_up("left",(event,cx)=>this.editor.finishDrag(event,cx))
@@ -472,7 +710,7 @@ export default class Files extends View {
          const compact=compactReview(size.height/(Number(settings().zoom)||1));
          if(compact!==Boolean(this.reviewCompact)) {
            this.reviewCompact=compact;
-           if(compact){this.editor.flush(cx);for(const state of this.editor.states.values())state.blur?.();}
+           if(compact){this.searchInput.blur();this.filterMenu=false;this.editor.flush(cx);for(const state of this.editor.states.values())state.blur?.();}
            cx.notify();
          }
       })
@@ -480,6 +718,6 @@ export default class Files extends View {
       .when(Boolean(this.editor.drag?.active),e=>e.child(this.editor.dragPreview()));
   }
 
-  async close() { this.context?.watch?.pending?.cancel(); this.actions?.close(); this.treeScroll?.release?.(); await this.editor.close(); }
+  async close() { this.context?.watch?.pending?.cancel(); this.searchInput?.release(); this.filterFocus?.release?.(); this.actions?.close(); this.treeScroll?.release?.(); await this.editor.close(); }
 
 }

@@ -3,7 +3,7 @@ import { createEffect, createRoot } from "solid-js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { startBridge } from "./bridge.js";
-import { navigateMessage, NAVIGATION_VERSION } from "./navigation.js";
+import { navigateMessage, supportsNavigation } from "./navigation.js";
 
 export default Plugin.define({
   id:"herdr.workbench.history",
@@ -12,7 +12,7 @@ export default Plugin.define({
     if (!terminal || !core) return;
     let sessionID = null, title = "", generation = 0, revision = 0, resetRevision = 0, closed = false, navigating = false;
     const describe = () => ({sessionID, title, generation, revision, resetRevision,
-      navigation:context.app.version.replace(/^v/, "") === NAVIGATION_VERSION});
+      navigation:supportsNavigation(context),rename:typeof context.client.session?.update === 'function'});
     const selected = () => {
       const route = context.ui.router.current();
       return route.type === "session" ? route.sessionID : null;
@@ -20,6 +20,16 @@ export default Plugin.define({
     const bridge = await startBridge({core, terminal, describe, async handle(request, signal) {
       const valid = () => !closed && !signal.aborted && request.sessionID === selected() && request.generation === generation;
       if (!valid()) throw Error("The selected chat changed. Refresh history.");
+      if (request.method === 'rename') {
+        const name = request.title?.trim();
+        if (!sessionID || request.instance !== bridge.instance || request.sessionID !== sessionID || request.previous !== title)
+          throw Error('The conversation changed. Review its title and try again.');
+        if (!name || /[\r\n\0]/.test(name)) throw Error('Enter a single-line conversation name.');
+        const result = await context.client.session.update({sessionID, title:name}, {signal});
+        if (result?.error) throw Error('OpenCode could not rename the conversation.');
+        if (valid() && title === request.previous) { title=name;publishTitle();publish(); }
+        return {title:name};
+      }
       if (request.method === "messages") {
         const page = await context.client.message.list({sessionID:request.sessionID, type:"user",
           limit:50, ...(request.cursor ? {cursor:request.cursor} : {order:"desc"})}, {signal:AbortSignal.any([signal,AbortSignal.timeout(10000)])});
@@ -37,8 +47,14 @@ export default Plugin.define({
       throw Error("Unknown history operation.");
     }});
     // Publish the exact bridge identity through Herdr's live terminal model.
-    try { await promisify(execFile)("hc", ["label", terminal, `workbench.history=${bridge.registration}`], {timeout:3000}); }
+    try { await promisify(execFile)("hc", ["label", terminal, `workbench.history=${bridge.registration}`, 'workbench.history-title='], {timeout:3000}); }
     catch (error) { await bridge.close(); throw error; }
+    let labelWrites = Promise.resolve();
+    const publishTitle = () => {
+      // Serialize title changes so a slow update cannot relabel a newly selected chat.
+      labelWrites = labelWrites.then(() => !closed && promisify(execFile)('hc',
+        ['label',terminal,`workbench.history-title=${title}`],{timeout:3000})).catch(()=>{});
+    };
     const publish = () => { if (!closed) bridge.publish().catch(() => {}); };
     const dispose = createRoot(dispose => {
       createEffect(() => {
@@ -46,7 +62,7 @@ export default Plugin.define({
         const nextTitle = next ? context.data.session.get(next)?.title || "OpenCode" : "";
         if (next === sessionID && nextTitle === title) return;
         if (next !== sessionID) { generation++; revision++; }
-        sessionID = next; title = nextTitle; publish();
+        sessionID = next; title = nextTitle; publishTitle(); publish();
       });
       return dispose;
     });

@@ -1,6 +1,6 @@
 # Agent Workbench for Herdr
 
-A PyCharm-inspired Herdr workspace with project tabs, an editable file browser,
+A Herdr workspace with project tabs, an editable file browser,
 Git changes and history, worktrees, terminals, and a project-grouped Agents panel.
 
 ![Agent Workbench layout](layouts/agent-workbench.svg)
@@ -193,10 +193,19 @@ the configuration. OpenCode reloads the plugin while running. Use this flag
 again when updating the companion; a plain installation updates only the mods.
 
 The integration supports local Herdr terminals. History uses the TUI's own
-authenticated OpenCode client. **Exact message jumping is verified for OpenCode
-2.2.5** and uses its Timeline command; other versions keep history readable and
-show a compatibility notice until their navigation is verified. Close any
-OpenCode dialog before clicking a history entry.
+authenticated OpenCode client. Message jumping uses OpenCode's Timeline and
+checks the available plugin APIs and commands rather than a fixed version.
+History remains readable without navigation. Close any OpenCode dialog before
+clicking a history entry.
+
+Click the conversation title above your messages or right-click an Agents row
+and choose **Rename**. Press Enter to save or Escape to cancel.
+
+Right-click a row in **Your messages** to mark it with ❤️, ⭐, ✅ or ❗. Use ⊕
+to search or browse all emoji. Click the attached emoji to remove it.
+Herdr stores reactions locally by session and message ID. The offline picker uses
+fully qualified emoji and components from [Unicode Emoji 17.0](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt)
+([Unicode license](mods/workbench-agents/LICENSE-UNICODE.txt)).
 
 The bridge binds each terminal to its current chat, including session changes
 inside OpenCode. Live events refresh delivered user messages; pending prompts
@@ -301,6 +310,10 @@ same view-owned state; `main.js` explicitly attaches their methods to `GitUi`.
 Mods use Herdr's native UI APIs, Git, Python helpers, and a locally compiled Swift
 helper for Finder-style file operations. Git fetch/push use your configured remotes
 and credentials. Review submission can send text to an agent through `hc`.
+The Project editor previews local PDFs and images in tabs. Use ‹ and › to change
+PDF pages, − and + to zoom, Fit to reset and ↻ to reload. Animated images show
+their first frame. SVG tabs also offer source editing. The macOS helper renders
+PDF pages and raster images into temporary PNGs in the Herdr app home.
 The editor reads and saves local project files; its Markdown viewer can load web
 images and open links. Worktree and branch actions operate on the selected project.
 

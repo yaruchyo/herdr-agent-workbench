@@ -15,6 +15,20 @@ function setup() {
   globalThis.testHerdr={state:new Map([['agent-workbench.project','p']]),settings:{zoom:1},window:{active:true}};
 }
 
+test('Rollback follows checkmarks across checkouts and rejects a changed confirmation', async () => {
+  setup();const {cx,finish}=context(),writes=[];
+  const files=['none','all','some','all'].map((staged,i)=>({staged,path:String(i),rawPath:'same.txt',member:{cwd:`/repo${i}`}}));
+  const host={...changeEdits,files,selected:'0',highlighted:new Set(['0']),histories:new Map(),matchesReview:()=>true,refresh(){},
+    async editorCall(req,root){
+      if(req.action==='prepare')return {files:req.paths.map(path=>({path,token:root}))};
+      writes.push([root,req.files[0].token]);return {record:root};
+    }};
+  host.askRollback(cx);await finish();assert.deepEqual(host.rollbackDialog.paths,['1','3']);
+  files[1].staged='none';host.confirmRollback(host.rollbackDialog,cx);await finish();assert.deepEqual(writes,[]);
+  files[1].staged='all';host.askRollback(cx);await finish();host.confirmRollback(host.rollbackDialog,cx);await finish();
+  assert.deepEqual(writes,[['/repo1','/repo1'],['/repo3','/repo3']]);assert.deepEqual(host.history(':/repo3').undo,['/repo3']);
+});
+
 test('Commit pages keep all changes, navigate across pages, and stage full groups', () => {
   setup();const {cx}=context(),scrolled=[],staged=[];
   const project={id:'p',root:'/repo'},member={repository:'r',cwd:'/repo',name:'repo',branch:'main'};

@@ -53,7 +53,8 @@ export function agentRows({agents = [], terminals = [], panes = [], spaces = [],
     const reportedTitle = clean(pane?.title || a.title || terminal?.name);
     const informative = reportedTitle && reportedTitle !== a.address && reportedTitle !== program?.name &&
       reportedTitle.toLowerCase() !== program?.key && !/^[~/]|^[A-Za-z]:[\\/]/.test(reportedTitle) && !reportedTitle.includes("@");
-    const title = pane?.name || a.pane_name || (tab?.named && tab.name !== program?.name ? tab.name :
+    const chatTitle = terminal.labels?.['workbench.history'] && terminal.labels['workbench.history-title'];
+    const title = chatTitle || pane?.name || a.pane_name || (tab?.named && tab.name !== program?.name ? tab.name :
       informative ? reportedTitle : `${program?.name || "Agent"}${tab ? ` · Terminal ${tab.index || a.tab_index || tab.name}` : ""}`);
     const cwd = pane?.cwd || terminal?.cwd;
     const machine = project?.on || tab?.space.machine || (a.address.includes("/") ? a.address.split("/")[0] : null);
@@ -118,7 +119,11 @@ export function agentTabs(rows) {
 
 // Every open project gets a heading (so its + stays reachable), in project order;
 // fallback/background groups follow.
-export function withProjects(groups, projects, closedProjects = [], machines = [{name:null,layout:'ready'}]) {
+export function withProjects(groups, projects, closedProjects = [], machines = [{name:null,layout:'ready'}], preview = null) {
+  if (preview && preview.length === projects.length) {
+    const byProject = new Map(projects.map(p => [p.id,p]));
+    if (preview.every(id => byProject.has(id))) projects = preview.map(id => byProject.get(id));
+  }
   const closed=new Set(closedProjects), settled=new Set(machines.filter(m=>m.layout!=='loading').map(m=>m.name||null));
   projects=projects.filter(p=>!closed.has(p.id)&&settled.has(p.on||null));
   groups=groups.filter(g=>!closed.has(g.id)&&settled.has(g.machine||null));

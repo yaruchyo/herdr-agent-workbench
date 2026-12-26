@@ -20,7 +20,7 @@ export default class HistoryFixture extends WorkbenchAgents {
     state.target={address:'fixture',title:'History verification',registration:'fixture.json'};
     state.connection={sessionID:'fixture',title:'History verification',navigation:true};
     state.loaded=true;
-    state.rows=historyRows(Array.from({length:125},(_,i)=>({id:'m'+i,created:1700000000000+i*60000,
+    state.rows=historyRows(Array.from({length:125},(_,index)=>124-index).map(i=>({id:'m'+i,created:1700000000000+i*60000,
       text:i===4?'':i===3?'A long message '.repeat(100):'History message '+i,files:i===4?['image.png']:[]})));
     state.selected='m1';
     MODE
@@ -29,12 +29,15 @@ export default class HistoryFixture extends WorkbenchAgents {
 '''
 MODES = {
     'populated': '',
+    'rename': 'state.connection.rename=true;this.titleEditor.begin(cx);',
     'empty': 'state.rows=[];',
     'loading': 'state.connection=null;state.loaded=false;state.loading=true;state.rows=[];',
     'disconnected': 'state.error="OpenCode disconnected. Reconnecting…";',
     'unsupported': 'state.connection.navigation=false;',
     'unselected': 'state.target=null;state.rows=[];',
-    'older': 'state.cursor="older";',
+    'older': 'state.cursor="older";state.rows=state.rows.slice(0,3);',
+    'reactions': "this.reactions.sync();this.reactions.saved.set('m124','⭐');this.reactions.open('m124',null,cx);",
+    'library': "this.reactions.sync();this.reactions.open('m124',null,cx);this.reactions.menu.expanded=true;this.reactions.library={Smileys:[['😀','grinning face']]};",
     'services-drag-source': "setShared('agent-workbench.services-drag',{from:'rail',phase:'active',at:1});",
 }
 

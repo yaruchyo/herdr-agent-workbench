@@ -1,12 +1,18 @@
-// OpenCode 2.2.5's Timeline orders all cached user messages newest first.
-// Drive its public commands so the host owns history loading and scroll anchors.
-// Keep this adapter isolated: later OpenCode versions must be verified explicitly.
-export const NAVIGATION_VERSION = "2.2.5";
+// Timeline orders cached user messages newest first in OpenCode 2.2.5 and 2.6.7.
+// Commands are scoped to the active view, so check them at dispatch time.
+export function supportsNavigation(context) {
+  const {keymap, ui, renderer, data} = context;
+  const messages = data?.session?.message;
+  return [keymap?.commands, keymap?.dispatch, keymap?.mode?.current, ui?.router?.current,
+    ui?.dialog?.clear, renderer?.idle, messages?.list, messages?.get].every(fn => typeof fn === 'function');
+}
 
 export async function navigateMessage(context, target, valid) {
-  if (context.app.version.replace(/^v/, "") !== NAVIGATION_VERSION)
-    throw Error(`Message navigation requires OpenCode ${NAVIGATION_VERSION}; history remains available.`);
-  if (context.keymap.mode.current() === "modal") throw Error("Close the OpenCode dialog, then try again.");
+  if (!supportsNavigation(context)) throw Error('Message jumping is unavailable in this terminal.');
+  const checkDialog = () => {
+    if (context.keymap.mode.current() === "modal") throw Error("Close the OpenCode dialog, then try again.");
+  };
+  checkDialog();
   const deadline = Date.now() + 18000;
   const check = () => {
     if (Date.now() > deadline) throw Error("Message navigation timed out. Try again.");
@@ -27,8 +33,9 @@ export async function navigateMessage(context, target, valid) {
   };
   const dispatch = id => {
     check();
+    if (id.startsWith('session.')) checkDialog();
     if (!context.keymap.commands().some(c => c.id === id)) throw Error(`OpenCode command unavailable: ${id}`);
-    context.keymap.dispatch(id);
+    if (context.keymap.dispatch(id) === false) throw Error(`OpenCode command unavailable: ${id}`);
   };
   check();
   // Let the host finish the terminal's focus/resize frame before setting its

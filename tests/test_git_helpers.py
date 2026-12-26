@@ -44,6 +44,24 @@ class GitHelpers(unittest.TestCase):
         return self.helper('workbench-branches', 'create_workspace.py',
                            {'action': action, 'name': name, 'repositories': [self.identity], **options})
 
+    def test_checked_rollback_protects_unstaged_edits(self):
+        file = self.repo / 'file.txt'
+        file.write_text('staged\n')
+        self.git('add', 'file.txt')
+        request = {'action': 'prepare', 'checked': True, 'paths': ['file.txt']}
+        prepared = self.helper('workbench-git', 'change_ops.py', request)
+        self.assertTrue(prepared['ok'], prepared)
+        file.write_text('unstaged\n')
+        self.assertFalse(self.helper('workbench-git', 'change_ops.py', request)['ok'])
+        rollback = {'action': 'rollback', 'files': prepared['files']}
+        self.assertFalse(self.helper('workbench-git', 'change_ops.py', rollback)['ok'])
+        self.assertEqual(file.read_text(), 'unstaged\n')
+        self.git('add', 'file.txt')
+        rollback['files'] = self.helper('workbench-git', 'change_ops.py', request)['files']
+        self.assertTrue(self.helper('workbench-git', 'change_ops.py', rollback)['ok'])
+        self.assertEqual(file.read_text(), 'base\n')
+        self.assertEqual(self.git('status', '--porcelain'), '')
+
     def test_scan_and_create_keep_existing_working_files(self):
         (self.repo / 'file.txt').write_text('unfinished\n')
         scan = self.helper('workbench-branches', 'git_data.py', {'action': 'scan', 'repository': self.identity})

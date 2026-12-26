@@ -8,6 +8,12 @@ names produce `name copy.ext`, `name copy 2.ext`, etc.; Rename refuses collision
 Shift-F10 opens the keyboard-selected tree item's menu. Escape/outside click
 dismisses it. Menu items use the clicked item's captured project/path.
 
+Shift-click selects a range of visible rows, Cmd-click toggles an individual
+row, and Cmd+A selects all visible rows while the tree has focus. Click empty
+space to deselect. Right-click inside the selection for bulk Copy, path/name
+copy, or Delete. Path lists include every selected row, in tree order. Copy and
+Trash skip descendants already covered by a selected physical folder.
+
 `file-actions.js` owns the menu content, rename InputState, async dispatch and
 menu-context checks; the shared `context-menu.js` places it at the pointer. `file-actions.swift` is a small local macOS bridge using
 Foundation FileManager, NSPasteboard file URLs and Darwin's exclusive rename.

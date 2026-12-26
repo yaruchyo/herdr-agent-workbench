@@ -72,5 +72,25 @@ export function createHistory({request}) {
     } catch (error) { if (state.epoch === epoch) { state.error = String(error.message || error); state.stale = true; } }
     finally { if (state.epoch === epoch) state.navigating = false; }
   };
-  return {state, select, refresh, navigate, close:() => reset(null)};
+  // A context-menu rename needs the clicked terminal's identity, not its transcript.
+  const prepareRename = async target => {
+    reset(target);
+    const token=ticket;
+    const connection=await request(target,{method:'describe'});
+    if(token!==ticket)return false;
+    if(!connection.sessionID || !connection.rename)throw Error('This chat does not support renaming.');
+    state.connection=connection;
+    return true;
+  };
+  const rename = async (epoch, previous, value) => {
+    const title=value.trim(), connection=state.connection;
+    if (state.epoch!==epoch || !connection?.sessionID || !connection.rename) return;
+    if (!title || /[\r\n\0]/.test(title)) throw Error('Enter a single-line conversation name.');
+    if (connection.title!==previous) throw Error('The conversation title changed. Cancel and try again.');
+    if (title===previous) return;
+    const result=await request(state.target,{method:'rename',instance:connection.instance,
+      sessionID:connection.sessionID,generation:connection.generation,previous,title});
+    if (state.epoch===epoch && state.connection.title===previous) state.connection.title=result.title;
+  };
+  return {state, select, refresh, navigate, prepareRename, rename, close:() => reset(null)};
 }

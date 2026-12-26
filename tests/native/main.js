@@ -55,9 +55,10 @@ export default class CommitFixture extends View {
       git.commentText='Keep this line unchanged';git.saveDraft(cx);
     }
     if(mode==='draft')git.openDraft({path:'sample',side:'R',line:2,code:'new'},cx);
-    if(mode==='rollback')git.rollbackDialog={paths:['sample'],root:git.root,on:null,files:[{path:'sample',token:'fixture'}]};
+    if(mode==='rollback'||mode==='menu')git.files[0].staged='all';
+    if(mode==='rollback')git.rollbackDialog={paths:['sample'],groups:[{root:git.root,on:null,files:[{path:'sample',token:'fixture'}]}]};
     if(mode==='grouping')git.groupingOpen=true;
-    if(mode==='menu')git.changeMenu(null,cx);
+    if(mode==='menu')git.changeMenu(null,cx,null,true);
     if(mode==='commit-push'){
       git.size={width:1000,height:640};
       git.branches.dialog={kind:'commit-push',location:{root:'/fixture',on:null,workspace:activeWorkspaceKey()},

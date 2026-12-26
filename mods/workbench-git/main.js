@@ -5,6 +5,7 @@
 // instead, with a button beside the tab bar.
 import { View, div, svg, image } from "gpui-kit";
 import { RADIUS, WORKSPACE } from "./geometry.js";
+import { fileIcon } from './file-icons.js';
 import { frostedSelection } from "./selection.js";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Scrollbar, ScrollHandle, v_virtual_list, VirtualListScrollHandle, Popup } from "gpui-base";
 import { spaces, panes, focused, exec, run, readTextFile, watchFolder, theme, settings, props, closeOverlay, shared, setShared, layout, nextCommand, checking, window } from "herdr";
@@ -195,13 +196,10 @@ export default class GitUi extends View {
     this.loadedAt = 0;
     this.workspace=new WorkspaceChanges(this);
     this.splitView=new SplitView(this);
-    if(!checking())this.refresh(cx);
-    // A Git tab in the background only notes that something changed, and
-    // catches up when it's shown again.
-    cx.timer.every(2000, (cx) => {
-      if (this.shown() && (this.stale || Date.now() - this.loadedAt >= 10000)) this.refresh(cx);
-    });
-    if (this.view) cx.timer.every(250, (cx) => this.follow(cx));
+    if(!checking()){
+      this.follow(cx);
+      cx.timer.every(250,cx=>this.follow(cx));
+    }
     if (!checking()) cx.spawn(async cx => { for (;;) {
       const command=(await nextCommand()).split(".").pop();
       if(command==="next-change")this.stepChange(1,cx);
@@ -741,7 +739,7 @@ export default class GitUi extends View {
       this.treeScroll.scroll_to_item(this.treeCursor%TREE_PAGE);
       cx.notify();return;
     }
-    if(path!==this.selected){this.stagedView=false;this.copySelection=null;this.keepSelected=null;}
+    if(path!==this.selected){this.splitView?.editor?.leave(cx);this.stagedView=false;this.copySelection=null;this.keepSelected=null;}
     this.selected = path;
     this.workspace?.selectTarget();
     this.openFiles.set(path, true); this.rebuild();
@@ -791,18 +789,20 @@ export default class GitUi extends View {
     if(index>=0)this.scroll.scroll_to_item(index,"center");cx.notify();
   }
 
-  reviewStaged(cx) {if(this.selected){this.stagedView=!this.stagedView;this.copySelection=null;this.loadDetail(this.selected,cx);cx.notify();}}
+  reviewStaged(cx) {if(this.selected){this.splitView?.editor?.leave(cx);this.stagedView=!this.stagedView;this.copySelection=null;this.loadDetail(this.selected,cx);cx.notify();}}
 
-  changeMenu(item,cx,event) {
+  changeMenu(item,cx,event,fileRow=false) {
+    const targets=fileRow?this.deleteTargets():null,checked=this.checkedFiles().length;
     const detail=this.details.get(this.selected),history=this.history();
     const blockToken=detail?.token;
     this.contextMenu.open(event);
     this.editMenu={root:this.root,on:this.on,path:this.selected,zoom:Number(settings().zoom)||1,items:[
-      ...(item?.block!=null&&!this.stagedView?[{label:"Revert this change",run:cx=>{
+      ...(item?.block!=null&&!this.stagedView&&!this.splitView?.editor?.draft?[{label:"Revert this change",run:cx=>{
         if(blockToken===this.details.get(item.path)?.token)this.revertBlock(item,cx);
         else {this.note="The diff changed while the menu was open. Review the block again.";cx.notify();}
       }}]:[]),
-      {label:"Rollback selected files…",run:cx=>this.askRollback(cx)},
+      {label:`Rollback checked files (${checked})…`,enabled:checked>0&&!this.busy,run:cx=>this.askRollback(cx)},
+      ...(fileRow?[{label:`Delete (${targets?.length||0})`,enabled:Boolean(targets)&&!this.busy,run:cx=>this.trashSelected(targets,cx)}]:[]),
       {label:this.stagedView?"Review working changes":"Review Staged Changes",run:cx=>this.reviewStaged(cx)},
       {label:"Show Diff",run:cx=>this.showDiff(cx)},
       {label:"Copy selected lines",enabled:Boolean(this.copySelection),run:cx=>this.copyLines(cx)},
@@ -864,14 +864,15 @@ export default class GitUi extends View {
     const dialog=this.rollbackDialog;
     return Popup.new("change-action-popup",div().id("change-action-anchor").h(0).w_full()).anchor("top_left")
       .when(Boolean(dialog),e=>e.content(this.actionFrame(440,t)
-        .child(div().font_semibold().child("Rollback selected files"))
+        .child(div().font_semibold().child(`Rollback checked files (${dialog.paths.length})`))
         .child(div().text_size(12).text_color(t.muted).child("Restore tracked files and their staged content to the last commit. Added files remain on disk as unversioned files."))
-        .child(v_flex().id("rollback-paths").max_h(180).overflow_y_scrollbar().children(dialog.paths.map(path=>div().py(2).text_size(12).truncate().child(this.workspace?.file(path)?.rawPath||path))))
+        .child(v_flex().id("rollback-paths").max_h(180).overflow_y_scrollbar().children(dialog.paths.map(path=>{
+          const file=this.workspace?.file(path);
+          return div().py(2).text_size(12).truncate().child(file?`${file.member.name}/${file.rawPath}`:path);
+        })))
         .child(h_flex().gap(8)
           .child(this.button("rollback-cancel","Cancel","plain",true,cx=>{this.rollbackDialog=null;cx.notify();},t))
-          .child(this.button("rollback-confirm",dialog.loading?"Loading…":"Rollback","solid",!dialog.loading&&!this.busy,cx=>{
-            if(dialog.root===this.root&&dialog.on===this.on)this.performEdit({action:"rollback",files:dialog.files},"Selected files rolled back",cx);
-          },t)))));
+          .child(this.button("rollback-confirm",dialog.loading?"Loading…":`Rollback (${dialog.paths.length})`,"solid",!dialog.loading&&!this.busy,cx=>this.confirmRollback(dialog,cx),t)))));
   }
 
   changeMenuLayer(t) {
@@ -887,7 +888,7 @@ export default class GitUi extends View {
   editorKey(e,cx) {
     if(this.messageSizeDrag&&e.key==="escape"){this.messageSizeDrag=null;cx.stop_propagation();cx.notify();return;}
     if(this.groupingOpen){this.groupingKey(e,cx);return;}
-    if(this.typing||this.filtering||this.draft)return;
+    if(this.typing||this.filtering||this.draft||this.splitView?.editor?.focused)return;
     if(e.keystroke==="cmd-z"){this.undoEdit("undo",cx);cx.stop_propagation();}
     else if(e.keystroke==="cmd-shift-z"){this.undoEdit("redo",cx);cx.stop_propagation();}
     else if(e.keystroke==="cmd-c"&&this.copySelection){this.copyLines(cx);cx.stop_propagation();}
@@ -1002,6 +1003,7 @@ export default class GitUi extends View {
   // known, so it takes the way for one below the top, which works either way.
   setLayout(layout, cx) {
     if (layout === this.layout) return;
+    this.splitView?.editor?.leave(cx);
     const path = this.currentFile();
     this.layout = layout;
     this.rebuild();
@@ -1096,9 +1098,9 @@ export default class GitUi extends View {
       .tooltip(file.member?`${file.member.cwd}/${file.rawPath}`:file.path)
       .when(this.selected === file.path||this.highlighted?.has(file.path), (e) => e.bg(t.selected)).hover((s) => s.bg(this.selected === file.path||this.highlighted?.has(file.path)?t.selected:t.hover))
       .on_click((e, cx) => this.clickFileName(file.path,e,cx))
-      .on_mouse_down("right",(event,cx)=>{if(!this.highlighted.has(file.path))this.highlighted=new Set([file.path]);if(this.selected!==file.path)this.reveal(file.path,cx);this.treeFocus.focus();this.changeMenu(null,cx,event);})
+      .on_mouse_down("right",(event,cx)=>{if(!this.highlighted.has(file.path))this.highlighted=new Set([file.path]);if(this.selected!==file.path)this.reveal(file.path,cx);this.treeFocus.focus();this.changeMenu(null,cx,event,true);})
       .child(div().id(`c${row.key}`).flex_none().cursor_pointer().on_click((_e, cx) => { cx.stop_propagation();this.treeFocus.focus();this.treeCursor=this.treeRows.findIndex(r=>r.file?.path===file.path);this.toggleStage([file.path],cx); }).child(this.checkbox(file.staged, t)))
-      .child(jb("file").flex_none().text_color(t.muted))
+      .child(fileIcon(file.rawPath||file.path,t))
       .child(div().min_w(0).truncate().text_color(this.statusColor(file, t)).child(file.name))
       .when(Boolean(file.secondary),e=>e.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(file.secondary)));
   }
@@ -1286,12 +1288,13 @@ export default class GitUi extends View {
 
   // Icon-only header above the Commit file tree.
   toolbar(t) {
+    const checked=this.checkedFiles().length,canRollback=checked>0&&!this.busy;
     const tool=(id,name,tip,enabled,action)=>div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(RADIUS.control)
       .tooltip(tip).text_color(enabled?t.muted:t.dim).when(enabled,e=>e.cursor_pointer().hover(s=>s.bg(t.hover)).on_click((_e,cx)=>action(cx))).child(jb(name));
     return panelHeader("commit-tree-header", t).px(6).gap(2)
       .child(tool("refresh-diff","refresh","Refresh Changes and Repositories",!this.busy,cx=>{refreshRepositories();this.refresh(cx);}))
-      .child(div().id("rollback-files").size(26).rounded(RADIUS.control).flex().items_center().justify_center().tooltip("Rollback selected files")
-        .text_color(this.selected&&!this.busy?t.muted:t.dim).when(this.selected&&!this.busy,e=>e.cursor_pointer().hover(s=>s.bg(t.hover)).on_click((_e,cx)=>this.askRollback(cx)))
+      .child(div().id("rollback-files").size(26).rounded(RADIUS.control).flex().items_center().justify_center().tooltip(`Rollback checked files (${checked}) · Skips partially staged files`)
+        .text_color(canRollback?t.muted:t.dim).when(canRollback,e=>e.cursor_pointer().hover(s=>s.bg(t.hover)).on_click((_e,cx)=>this.askRollback(cx)))
         .child(svg(icon("rollback")).size(16)))
       .child(tool("show-diff","diff","Show Diff",Boolean(this.selected),cx=>this.showDiff(cx)))
       .child(this.groupingMenu(t));
@@ -1375,7 +1378,7 @@ export default class GitUi extends View {
         .child(div().id("octo-git-commit").h(28).px(12).flex().flex_none().items_center().rounded(RADIUS.control).text_size(12)
           .bg(canCommit ? t.solid : t.raised).text_color(canCommit ? t.solid_foreground : t.dim)
           .when(canCommit, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx))
-          .child(this.stagingQueue ? "Staging…" : this.busy ? "Working…" : "Commit"))
+          .child(this.stagingQueue ? "Staging…" : this.busy ? "Working…" : `Commit (${staged})`))
         .child(div().id("octo-git-commit-push").h(28).px(10).flex().flex_none().items_center().rounded(RADIUS.control).text_size(12).border_1().border_color(t.border)
           .text_color(canCommit ? t.foreground : t.dim)
           .when(canCommit, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover))).on_click((_e, cx) => this.commit(cx, true))
@@ -1449,7 +1452,7 @@ export default class GitUi extends View {
       .child(Scrollbar.vertical("octo-git-diff").viewport_from_layout().absolute().inset_0());
     const right = panelShell("commit-preview-panel", t)
       .when(Boolean(this.selected),e=>e.child(panelHeader("commit-preview-header", t).px(10).gap(6)
-        .child(jb("file")).child(div().flex_1().min_w(0).truncate().child(this.workspace?.file(this.selected)?`${this.workspace.file(this.selected).member.name}/${this.workspace.file(this.selected).rawPath}`:this.selected||"Diff"))
+        .child(fileIcon(this.workspace?.file(this.selected)?.rawPath||this.selected,t)).child(div().flex_1().min_w(0).truncate().child(this.workspace?.file(this.selected)?`${this.workspace.file(this.selected).member.name}/${this.workspace.file(this.selected).rawPath}`:this.selected||"Diff"))
         .when(this.stagedView,e=>e.child(div().px(6).rounded(RADIUS.control).text_size(11).text_color(t.foreground).child("Staged")))
         .when(this.detailLoading,e=>e.child(div().text_size(11).text_color(t.dim).child("Refreshing…")))))
       .when(!compact&&Boolean(this.detailError),e=>e.child(div().px(8).text_size(11).text_color(t.dim).child(this.detailError)))

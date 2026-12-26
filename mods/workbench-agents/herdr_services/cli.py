@@ -215,6 +215,12 @@ def main(argv=None, environ=None, cwd=None, system=None, store=None):
         tool_path = None if args.from_herdr else recipes.tool_path(environ.get('PATH', ''))
         if args.group is not None and args.command not in ('up', 'down', 'restart', 'status'):
             raise recipes.RecipeError('--group works with up, down, restart and status')
+        # Project close also runs for folders with no registered servers.
+        if args.command == 'down' and args.from_herdr and args.project and not args.names and args.group is None:
+            root = Path(args.project).expanduser().resolve()
+            if recipes.registration_path(root).exists():
+                previews.stop(recipes.load(root))
+            return 0
         if args.command == 'status':
             entries = stacks.status(list(recipes.registrations()))
             if args.group is not None:

@@ -28,6 +28,8 @@ geometry_js += 'export const FILE_TABS = TABS;\n'
 if not geometry['workspace']['minLeft'] <= geometry['workspace']['initialLeft'] <= geometry['workspace']['maxLeft']:
     raise SystemExit('workspace initialLeft must be inside minLeft/maxLeft')
 outputs = {home / 'ui/geometry.js': geometry_js}
+outputs[home/'mods/workbench-git/documents.js'] = '// GENERATED from workbench-files/documents.js; run scripts/sync-workbench-ui.py.\n' + (home/'mods/workbench-files/documents.js').read_text()
+outputs[home/'mods/workbench-git/LICENSE-APACHE.txt'] = (home/'mods/workbench-files/LICENSE-APACHE.txt').read_text()
 for mod in mods:
     outputs[home / 'mods' / mod / 'geometry.js'] = geometry_js
 for mod in ['workbench-files', 'workbench-nav', 'workbench-agents', 'workbench-git', 'workbench-branches']:
@@ -53,6 +55,7 @@ outputs[home/'mods/workbench-worktrees/git-client.js'] = '// GENERATED from work
 for mod in ['workbench-files','workbench-worktrees']:
     outputs[home/'mods'/mod/'worktree-editors.js'] = '// GENERATED from ui/worktree-editors.js; run scripts/sync-workbench-ui.py.\n' + (home/'ui/worktree-editors.js').read_text()
 for name, consumers in {
+    'file-icons.js': ['workbench-files', 'workbench-git'],
     'git-operation.js': ['workbench-git', 'workbench-branches', 'workbench-worktrees'],
     'git-exec.js': ['workbench-git', 'workbench-branches', 'workbench-worktrees'],
     'python-helper.js': ['workbench-git', 'workbench-branches', 'workbench-worktrees'],

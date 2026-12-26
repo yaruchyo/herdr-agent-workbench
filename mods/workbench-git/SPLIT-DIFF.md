@@ -2,8 +2,7 @@
 
 `split-model.js`, `split-highlights.js` and `split-view.js` are original Herdr code, using GPUI elements,
 PathBuilder, wheel/key events and window-wide pointer events. No JetBrains code,
-library, JVM or installed IDE is used by this component. PyCharm's unaligned diff
-was a behavioral reference only.
+library, JVM or installed IDE is used by this component.
 
 ## Ownership
 

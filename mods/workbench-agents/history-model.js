@@ -12,7 +12,7 @@ export function historyRows(rows) {
 export function mergeHistory(previous, incoming) {
   const rows = new Map(previous.map(row => [row.id, row]));
   for (const row of historyRows(incoming)) rows.set(row.id, row);
-  return [...rows.values()].sort((a,b) => a.created - b.created || a.id.localeCompare(b.id));
+  return [...rows.values()].sort((a,b) => b.created - a.created || b.id.localeCompare(a.id));
 }
 
 export function historyTarget(rows, terminal, live) {

@@ -132,6 +132,7 @@ def view(s, staged=False):
             patch.extend([line, "\\ No newline at end of file"])
     return {"path": s["path"], "token": s["token"], "head": s["head"],
             "lines": patch[2:] if patch else [], "oldText": "".join(before), "newText": "".join(after),
+            "editable": not staged and target is not None,
             "staged": s["index"] != s["base"],
             "blocks": [{"id": str(i), "oldStart": a, "oldCount": b-a, "newStart": c, "newCount": d-c}
                        for i, (a, b, c, d) in enumerate(changes(s["base"], target))]}
@@ -340,7 +341,16 @@ def main(request):
     if request["action"] == "snapshot":
         return {"ok": True, **view(snapshot(request["path"]), request.get("staged", False))}
     if request["action"] == "prepare":
-        return {"ok": True, "files": [{"path": p, "token": snapshot(p)["token"]} for p in request["paths"]]}
+        files = []
+        for path in request["paths"]:
+            state = snapshot(path)
+            if request.get("checked"):
+                work = state["work"]
+                image_on_disk = {k: work[k] for k in ("text", "mode")} if work else None
+                if state["index"] == state["base"] or state["index"] != image_on_disk:
+                    raise ValueError(f"{path} is no longer fully staged. Refresh and review again.")
+            files.append({"path": path, "token": state["token"]})
+        return {"ok": True, "files": files}
     return mutate(request)
 
 
