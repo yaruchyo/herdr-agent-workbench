@@ -55,6 +55,7 @@ outputs[home/'mods/workbench-worktrees/git-client.js'] = '// GENERATED from work
 for mod in ['workbench-files','workbench-worktrees']:
     outputs[home/'mods'/mod/'worktree-editors.js'] = '// GENERATED from ui/worktree-editors.js; run scripts/sync-workbench-ui.py.\n' + (home/'ui/worktree-editors.js').read_text()
 for name, consumers in {
+    'file-icons.js': ['workbench-files', 'workbench-git'],
     'git-operation.js': ['workbench-git', 'workbench-branches', 'workbench-worktrees'],
     'git-exec.js': ['workbench-git', 'workbench-branches', 'workbench-worktrees'],
     'python-helper.js': ['workbench-git', 'workbench-branches', 'workbench-worktrees'],

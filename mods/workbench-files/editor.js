@@ -8,6 +8,8 @@ import { h_flex, v_flex, Editor, EditorState, TextView, ScrollHandle, Popup, h_r
 import { readTextFile, writeTextFile, theme, settings, window, checking, nextCommand, exec, shared, setShared } from 'herdr';
 import { Documents, isMarkdown, sessionKey } from './documents.js';
 import { language } from './lang.js';
+import { fileIcon } from './file-icons.js';
+import { isMedia, isSvg, MediaPreview } from './media-preview.js';
 import { markdownParts, localImage } from './markdown.js';
 import { prepareSession, editorGroups, activeGroup, groupFor, openInGroup, syncGroups, closeInGroups, placeFile, resizeGroups } from './drag-layout.js';
 import { FileDrag, contains, dropEdge, insertionIndex } from './editor-drag.js';
@@ -24,6 +26,7 @@ export class EditorArea {
     this.owner = owner; this.context = null; this.active = null; this.states = new Map(); this.pending = new Map();
     this.handle = cx.focus_handle(); this.scroll = ScrollHandle.new(); this.focused = false; this.closed = false;
     this.images = new Map(); this.previewWidths = new Map();
+    this.previews = new Map();
     this.groupViews = new Map(); this.drag = null; this.dragHandle = cx.focus_handle(); this.dragRoot = null;
     this.records = new Map(); this.writers = new Map(); this.histories = new Map();
     this.menu = null; this.menuHandle = cx.focus_handle(); this.batch = null;
@@ -72,9 +75,16 @@ export class EditorArea {
     const explicit = groupId && findGroup(session,groupId);
     if (explicit) { if (!explicit.files.includes(file)) explicit.files.push(file); syncGroups(session); }
     else openInGroup(session, file);
+    if (!doc.on && !doc.loaded && isMedia(file)) {
+      if (!isSvg(file)) {
+        // Binary tabs never enter the text loader, editor or autosave pipeline.
+        Object.assign(doc,{media:true,readonly:true,loading:false,loaded:true,base:'',mode:'preview'});
+      } else doc.mode='preview';
+    }
     doc.mode = session.modes?.[file] || doc.mode;
     if (select) this.select(doc, cx, doc.loaded, groupId);
     this.persist();
+    if (doc.media) return;
     if (!doc.loaded && !doc.loadPromise) cx.spawn(async cx => {
       await this.documents.load(doc);
       if (this.closed || !this.documents.docs.has(doc.id)) return;
@@ -102,7 +112,7 @@ export class EditorArea {
     this.publish(); cx.notify();
   }
   focus(doc = this.doc()) {
-    if (doc?.mode === 'preview') this.handle.focus();
+    if (doc?.media || doc?.mode === 'preview') this.handle.focus();
     else this.groupState(doc,activeGroup(this.session()))?.focus();
   }
   ensureState(doc, groupId = null) {
@@ -147,7 +157,7 @@ export class EditorArea {
   reconcileStates() {
     const groups=editorGroups(this.session().layout);
     for(const file of this.session().files) {
-      const doc=this.documents.docs.get(JSON.stringify([this.location?.on||null,file]));if(!doc?.loaded)continue;
+      const doc=this.documents.docs.get(JSON.stringify([this.location?.on||null,file]));if(!doc?.loaded||doc.media)continue;
       this.ensureState(doc);
       const appearances=groups.filter(group=>group.files.includes(file)),primary=this.records.get(doc.id);
       const recordFor=group=>[...this.records.values()].find(record=>record.doc===doc&&record.groupId===group.id);
@@ -282,7 +292,7 @@ export class EditorArea {
         for (const map of [this.writers, this.histories]) if (map.has(oldId)) {
           const value = map.get(oldId); map.delete(oldId); map.set(doc.id, value);
         }
-        this.documents.checkpoint(doc);
+        if (!doc.media) this.documents.checkpoint(doc);
         const rebuild = [...this.records].filter(([,record]) => record.doc === doc && record.rebuildSelection);
         for (const [key,record] of rebuild) { record.state.release(); this.records.delete(key); this.states.delete(key); }
         if (rebuild.length) {
@@ -312,6 +322,7 @@ export class EditorArea {
     cx.spawn(async cx => {
       try {
         for (const doc of docs) {
+          if (doc.media) continue;
           this.capture(doc);const before=doc.text;
           await this.documents.follow(doc);
           if (!this.closed && this.documents.docs.has(doc.id)) {
@@ -411,7 +422,9 @@ export class EditorArea {
     this.schedule(doc,cx);this.publish();cx.notify();
   }
   mode(mode, cx, doc = this.doc(), groupId = null) {
-    if (!doc || !isMarkdown(doc.file)) return;
+    if (!doc || !(isMarkdown(doc.file) || (!doc.on && isSvg(doc.file)))) return;
+    if (isSvg(doc.file) && mode==='split') mode='preview';
+    if (isSvg(doc.file) && mode==='preview') this.save(doc,cx);
     if (this.active !== doc.id || groupId) this.select(doc, cx, false, groupId);
     (activeGroup(this.session()).modes ||= {})[doc.file]=mode;
     doc.mode = mode; (this.session().modes ||= {})[doc.file] = mode;
@@ -677,7 +690,7 @@ export class EditorArea {
       .left(Math.max(0, Math.min((root.width / zoom) - drag.width, (drag.pointer.x - root.x) / zoom - drag.grab.x)))
       .top(Math.max(0, Math.min(root.height / zoom - FILE_TABS.height, (drag.pointer.y - root.y) / zoom - drag.grab.y)))
       .w(drag.width).opacity(.85)
-      .child(tabIcon(svg('mods/workbench-nav/icons/file.svg').size(FILE_TABS.iconSize).text_color(t.foreground)))
+      .child(tabIcon(fileIcon(drag.file,t,FILE_TABS.iconSize)))
       .child(tabLabel(base(drag.file)));
   }
   tabEntries(group) {
@@ -713,7 +726,7 @@ export class EditorArea {
            .on_mouse_down('left', (event,cx) => this.startDrag(file, group, event, cx))
            .on_mouse_down('right',(_e,cx)=>{cx.stop_propagation();this.showMenu(doc,group,cx);})
            .on_mouse_down('middle',(_e,cx)=>{cx.stop_propagation();this.closeFile(doc,cx,group.id);})
-          .child(tabIcon(svg('mods/workbench-nav/icons/file.svg').size(FILE_TABS.iconSize).text_color(active ? t.foreground : t.muted)))
+          .child(tabIcon(fileIcon(file,t,FILE_TABS.iconSize)))
           .child(tabLabel(base(file)))
            .when((group.pinned||[]).includes(file),e=>e.child(icon('pin',12).text_color(t.muted)))
            .child(tabClose(`editor-close-${suffix}`,svg('mods/workbench-nav/icons/closeSmall.svg').size(FILE_TABS.closeIconSize),t,
@@ -760,9 +773,15 @@ export class EditorArea {
   }
   renderGroup(group, cx, compact = false) {
     const t = theme(), doc = group.active ? this.documents.open(group.active, this.location?.on) : null;
-    const mode=doc && !isMarkdown(doc.file) ? 'source' : group.modes?.[doc?.file] || doc?.mode, state=this.groupState(doc,group);
+    const svgFile=doc && !doc.on && isSvg(doc.file);
+    const mode=doc && !isMarkdown(doc.file) && !svgFile ? 'source' : group.modes?.[doc?.file] || doc?.mode, state=this.groupState(doc,group);
+    const media=doc && (doc.media || (svgFile && mode==='preview'));
+    if(media && !compact && !doc.fileOperation && !doc.saving && !this.previews.has(group.id))
+      this.previews.set(group.id,new MediaPreview(doc.file,group.id,this.owner.actions));
     const body = compact ? div().size_full() : !doc ? div().size_full()
       : doc.fileOperation ? div().p(20).text_color(t.muted).child('Updating file…')
+      : media && doc.saving ? div().p(20).text_color(t.muted).child('Saving…')
+      : media ? this.previews.get(group.id).render(t,cx)
       : !doc.loaded ? div().p(20).text_color(t.dim).child(doc.error || 'Opening file…')
        : mode === 'preview' ? this.preview(doc, t, cx, group.id)
        : mode === 'split' ? h_resizable(`markdown-split-${doc.id}-${group.id}`).size_full().min_h(0)
@@ -789,10 +808,10 @@ export class EditorArea {
       })
        .when(group.files.length,e=>e.child(tabBar(`editor-header-${group.id}`, t).overflow_hidden()
             .child(this.tabs(t, group))
-         .when(Boolean(doc && isMarkdown(doc.file)), e => e.child(
+         .when(Boolean(doc && (isMarkdown(doc.file)||svgFile)), e => e.child(
              h_flex().id(`markdown-view-controls-${group.id}`).h_full().flex_none().px(6).gap(3).items_center()
                .child(this.button(`markdown-source-${group.id}`, 'editorOnly', 'Source', cx => this.mode('source', cx, doc,group.id), mode === 'source'))
-               .child(this.button(`markdown-split-${group.id}`, 'editorPreview', 'Source and Preview', cx => this.mode('split', cx, doc,group.id), mode === 'split'))
+               .when(!svgFile,e=>e.child(this.button(`markdown-split-${group.id}`, 'editorPreview', 'Source and Preview', cx => this.mode('split', cx, doc,group.id), mode === 'split')))
                 .child(this.button(`markdown-preview-${group.id}`, 'previewOnly', 'Preview', cx => this.mode('preview', cx, doc,group.id), mode === 'preview'))))))
       .when(!compact&&Boolean(doc?.conflict), e => e.child(h_flex().px(10).py(5).gap(8).items_center().flex_wrap().bg(t.surface).text_size(12)
         .child(div().text_color(t.blocked).child('File changed on disk. Your edits are retained.'))
@@ -818,6 +837,11 @@ export class EditorArea {
         .child(this.renderLayout(child,cx))));
   }
   render(cx) {
+    for(const [id,preview] of this.previews){
+      const group=findGroup(this.session(),id);
+      if(group?.active===preview.file && !this.location?.on && (!isSvg(preview.file)||group.modes?.[preview.file]!=='source'))continue;
+      preview.close();this.previews.delete(id);
+    }
     if (this.drag && !this.dragValid()) this.cancelDrag(cx);
     if(this.menu&&!this.validMenu())this.dismissMenu(cx,false);
     return div().id('workbench-editor').size_full().min_h(0).min_w(0).track_focus(this.handle)
@@ -826,6 +850,7 @@ export class EditorArea {
   async close() {
     unregisterWorktreeEditor(this);
     this.closed = true;
+    for(const preview of this.previews.values())preview.close();
     this.drag = null; this.dragScroll?.cancel();
     for (const task of this.pending.values()) task.cancel();
     for (const doc of this.documents.docs.values()) this.capture(doc);

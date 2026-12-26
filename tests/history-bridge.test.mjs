@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { startBridge } from '../integrations/opencode-history/bridge.js';
-import { navigateMessage } from '../integrations/opencode-history/navigation.js';
+import { navigateMessage, supportsNavigation } from '../integrations/opencode-history/navigation.js';
 
 function request(socket, value) {
   return new Promise((resolve,reject)=>{
@@ -29,17 +29,26 @@ test('socket routes requests, rejects stale instances and cleans its registratio
   await fs.rmdir(directory);
 });
 
-test('navigation rejects unverified versions and active user dialogs', async () => {
-  await assert.rejects(navigateMessage({app:{version:'2.3.0'}},{},()=>true),/requires OpenCode/);
-  await assert.rejects(navigateMessage({app:{version:'2.2.5'},keymap:{mode:{current:()=> 'modal'}}},{},()=>true),/Close the OpenCode dialog/);
+test('missing APIs and commands or an active dialog prevent navigation', async () => {
+  const target={sessionID:'s',messageID:'m'};
+  const context={app:{version:'2.2.5'},renderer:{idle:async()=>{}},
+    data:{session:{message:{get:()=>({}),list:()=>[{id:'m',type:'user'}]}}},
+    ui:{router:{current:()=>({type:'session',sessionID:'s'})},dialog:{clear:()=>assert.fail('closed a user dialog')}},
+    keymap:{mode:{current:()=> 'modal'},commands:()=>[]}};
+  assert.equal(supportsNavigation(context),false);
+  await assert.rejects(navigateMessage(context,target,()=>true),/unavailable/);
+  context.keymap.dispatch=()=>assert.fail('unexpected dispatch');
+  await assert.rejects(navigateMessage(context,target,()=>true),/Close the OpenCode dialog/);
+  context.keymap.mode.current=()=> 'base';
+  await assert.rejects(navigateMessage(context,target,()=>true),/command unavailable: session.timeline/);
 });
 
 test('Timeline navigation selects duplicate prompts by ID from the nearer end', async () => {
   const rows=Array.from({length:125},(_,i)=>({id:'m'+i,type:'user',text:'duplicate'}));
-  for (const id of ['m0','m5','m70','m95','m124']) {
+  for (const version of ['2.2.5','2.6.7']) for (const id of ['m0','m5','m70','m95','m124']) {
     let selection=0, shown=null, opened=false;
     const commands=['session.timeline','dialog.select.home','dialog.select.end','dialog.select.next','dialog.select.prev','dialog.select.page_up','dialog.select.page_down'];
-    const context={app:{version:'2.2.5'},renderer:{idle:async()=>{}},
+    const context={app:{version},renderer:{idle:async()=>{}},
       data:{session:{message:{get:()=>({}),list:()=>[...rows]}}},
       ui:{router:{current:()=>({type:'session',sessionID:'s'})},dialog:{clear:()=>opened=false}},
       keymap:{mode:{current:()=> 'base'},commands:()=>commands.map(id=>({id})),dispatch:id=>{

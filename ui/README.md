@@ -34,8 +34,7 @@ All colors come from the current `theme()`; see `../COLORS.md`.
 
 ## Panel regions
 
-Following the installed PyCharm Islands theme's separation of main-window and
-tool-window surfaces, the workbench canvas is charcoal (`#24262a`) and panels
+The workbench canvas is charcoal (`#24262a`) and panels
 are darker (`#191a1c`). These are semantic `canvas` and `background` roles,
 not hard-coded colors in components. Selected tabs/tools keep neutral gray.
 

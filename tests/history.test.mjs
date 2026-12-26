@@ -8,10 +8,44 @@ const connection = {instance:'i',sessionID:'s',generation:1,revision:1,resetRevi
 const row = (id,created,text=id) => ({id,created,text});
 const deferred = () => { let resolve; return {promise:new Promise(r => {resolve=r;}),resolve}; };
 
+test('renaming targets the captured conversation and cannot relabel the next chat',async()=>{
+  const calls=[],pending=deferred();
+  const h=createHistory({request:async(t,r)=>{
+    if(r.method==='describe')return {...connection,title:'First',rename:true};
+    if(r.method==='messages')return {rows:[],cursor:null};
+    calls.push(r);return pending.promise;
+  }});
+  h.select(target);await h.refresh();const epoch=h.state.epoch;
+  await assert.rejects(h.rename(epoch,'First','  '),/single-line/);
+  await assert.rejects(h.rename(epoch,'Earlier','Changed'),/changed/);
+  const saving=h.rename(epoch,'First','  My chat  ');
+  assert.deepEqual(calls,[{method:'rename',instance:'i',sessionID:'s',generation:1,previous:'First',title:'My chat'}]);
+  h.select({...target,address:'t2'});pending.resolve({title:'My chat'});await saving;
+  assert.equal(h.state.connection,null);
+  await h.refresh();await h.rename(epoch,'First','Wrong');assert.equal(calls.length,1);
+  await h.rename(h.state.epoch,'First','My chat');assert.equal(h.state.connection.title,'My chat');
+});
+
+test('context rename uses the clicked chat without reading messages or following late responses',async()=>{
+  const first=deferred(),requests=[];
+  const h=createHistory({request:async(t,r)=>{
+    requests.push([t.address,r.method]);
+    if(t.address==='t1')return first.promise;
+    if(r.method==='rename')return {title:r.title};
+    return {...connection,title:'Second',rename:true};
+  }});
+  const pending=h.prepareRename(target);
+  assert.equal(await h.prepareRename({address:'t2',registration:'b.json'}),true);
+  first.resolve({...connection,title:'First',rename:true});assert.equal(await pending,false);
+  await h.rename(h.state.epoch,'Second','Updated');
+  assert.deepEqual(requests,[['t1','describe'],['t2','describe'],['t2','rename']]);
+  assert.equal(h.state.connection.title,'Updated');
+});
+
 test('messages retain stable identity despite duplicate text and support attachments', () => {
   const rows = mergeHistory([row('a',1,'same')], [row('b',2,'same'),row('a',1,'edited'),{...row('c',3,''),files:['image.png']}]);
-  assert.deepEqual(rows.map(r=>r.preview),['edited','same','image.png']);
-  assert.equal(rows[2].detail,'image.png');
+  assert.deepEqual(rows.map(r=>r.preview),['image.png','same','edited']);
+  assert.equal(rows[0].detail,'image.png');
 });
 
 test('target resolution uses the live terminal bridge label, never cwd/title', () => {
@@ -40,7 +74,7 @@ test('pagination merges rows and live appends retain earlier pages and their cur
   const h=createHistory({request:async(t,r)=>{calls.push(r);return r.method==='describe'?{...meta}:pages.shift();}});
   h.select(target);await h.refresh();await h.refresh(true);
   meta.revision++;await h.refresh();
-  assert.deepEqual(h.state.rows.map(r=>r.id),['a','b','c','d']);
+  assert.deepEqual(h.state.rows.map(r=>r.id),['d','c','b','a']);
   assert.equal(h.state.cursor,null);
   assert.equal(calls.filter(r=>r.method==='messages')[1].cursor,'older');
   await h.refresh(); assert.equal(calls.filter(r=>r.method==='messages').length,3);
@@ -140,7 +174,7 @@ test('history view recovers its event watch and failed reads without a refresh b
   }});
   const view=Object.assign(Object.create(Agents.prototype),{history,historyWatchGeneration:0,
     rows:()=>[{address:'t1'}],isOpen:()=>visible,historyScroll:{offset:()=>({y:0}),viewport_size:()=>({height:200}),
-      content_size:()=>({height:30}),scroll_to_bottom(){},release(){}}});
+      content_size:()=>({height:30}),scroll_to_item(){},release(){}}});
   const settle=async()=>{for(let i=0;i<10;i++)await Promise.resolve();};
   view.syncHistory(cx);await settle();assert.equal(view.historyWatchFailed,true);assert.equal(history.state.stale,true);
   view.syncHistory(cx);view.syncHistory(cx);assert.equal(timers.length,1);assert.equal(timers[0].ms,4000);
@@ -149,7 +183,7 @@ test('history view recovers its event watch and failed reads without a refresh b
   const before=reads;view.syncHistory(cx);await settle();assert.equal(reads,before,'healthy watch does not poll');
   revision++;latestRows=[row('a',1),row('b',2)];
   watchers.at(-1).resolve(['/fixture-home/.cache/herdr-history/a.json']);await settle();
-  assert.deepEqual(history.state.rows.map(r=>r.id),['a','b'],'watch notification refreshes without manual action');
+  assert.deepEqual(history.state.rows.map(r=>r.id),['b','a'],'watch notification refreshes without manual action');
   visible=false;view.syncHistory(cx);await settle();assert.equal(view.historyWatching,false);
   view.close();await Promise.all(tasks);
 });

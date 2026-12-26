@@ -1,0 +1,28 @@
+File-type icons
+
+pdf.svg is original to Agent Workbench. The remaining SVGs are unchanged
+JetBrains assets. Copyright JetBrains s.r.o. and contributors.
+Apache License 2.0: see ../LICENSE-APACHE.txt.
+
+The following files match IntelliJ Community revision
+176b5e865d0ae52cf5d1a20b98674d1b54d1394f byte-for-byte. Paths below are
+relative to https://github.com/JetBrains/intellij-community/tree/176b5e865d0ae52cf5d1a20b98674d1b54d1394f/
+
+- python.svg and python_dark.svg:
+  python/python-parser/resources/icons/com/jetbrains/python/parser/expui/
+- requirements.svg and requirements_dark.svg:
+  python/python-requirements/common/resources/icons/com/intellij/python/requirements/expui/
+- All other SVGs except pdf.svg and the eight listed below:
+  platform/icons/src/expui/fileTypes/
+
+The following light and dark SVG pairs carry their own Apache 2.0 notices.
+Source archives (2026.3.2), with paths before the .svg or _dark.svg suffix:
+
+- intellij.platform.icons.jar: expui/fileTypes/css
+- intellij.javascript.parser.jar: icons/expui/fileTypes/jsx and icons/expui/fileTypes/tsx
+- intellij.clouds.docker.shared.jar: icons/expui/dockerCompose
+
+Upstream NOTICE.txt:
+This software includes code from IntelliJ IDEA
+Copyright (C) JetBrains s.r.o.
+https://www.jetbrains.com/idea/

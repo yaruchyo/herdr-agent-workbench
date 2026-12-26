@@ -1,7 +1,7 @@
 # Tab reordering
 
 The original project and terminal drag behavior was modeled on JetBrains IntelliJ Platform
-source (also used by PyCharm), commit
+source, commit
 `1ab96c00f6602cf1f36f93d48245a52bf0b15987` (2026-12-01):
 
 - [MouseDragHelper.java](https://github.com/JetBrains/intellij-community/blob/1ab96c00f6602cf1f36f93d48245a52bf0b15987/platform/platform-api/src/com/intellij/ui/MouseDragHelper.java): 7 UI-pixel drag dead zone.

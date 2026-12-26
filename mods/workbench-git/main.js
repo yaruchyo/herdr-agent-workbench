@@ -5,6 +5,7 @@
 // instead, with a button beside the tab bar.
 import { View, div, svg, image } from "gpui-kit";
 import { RADIUS, WORKSPACE } from "./geometry.js";
+import { fileIcon } from './file-icons.js';
 import { frostedSelection } from "./selection.js";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Scrollbar, ScrollHandle, v_virtual_list, VirtualListScrollHandle, Popup } from "gpui-base";
 import { spaces, panes, focused, exec, run, readTextFile, watchFolder, theme, settings, props, closeOverlay, shared, setShared, layout, nextCommand, checking, window } from "herdr";
@@ -1099,7 +1100,7 @@ export default class GitUi extends View {
       .on_click((e, cx) => this.clickFileName(file.path,e,cx))
       .on_mouse_down("right",(event,cx)=>{if(!this.highlighted.has(file.path))this.highlighted=new Set([file.path]);if(this.selected!==file.path)this.reveal(file.path,cx);this.treeFocus.focus();this.changeMenu(null,cx,event,true);})
       .child(div().id(`c${row.key}`).flex_none().cursor_pointer().on_click((_e, cx) => { cx.stop_propagation();this.treeFocus.focus();this.treeCursor=this.treeRows.findIndex(r=>r.file?.path===file.path);this.toggleStage([file.path],cx); }).child(this.checkbox(file.staged, t)))
-      .child(jb("file").flex_none().text_color(t.muted))
+      .child(fileIcon(file.rawPath||file.path,t))
       .child(div().min_w(0).truncate().text_color(this.statusColor(file, t)).child(file.name))
       .when(Boolean(file.secondary),e=>e.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(file.secondary)));
   }
@@ -1451,7 +1452,7 @@ export default class GitUi extends View {
       .child(Scrollbar.vertical("octo-git-diff").viewport_from_layout().absolute().inset_0());
     const right = panelShell("commit-preview-panel", t)
       .when(Boolean(this.selected),e=>e.child(panelHeader("commit-preview-header", t).px(10).gap(6)
-        .child(jb("file")).child(div().flex_1().min_w(0).truncate().child(this.workspace?.file(this.selected)?`${this.workspace.file(this.selected).member.name}/${this.workspace.file(this.selected).rawPath}`:this.selected||"Diff"))
+        .child(fileIcon(this.workspace?.file(this.selected)?.rawPath||this.selected,t)).child(div().flex_1().min_w(0).truncate().child(this.workspace?.file(this.selected)?`${this.workspace.file(this.selected).member.name}/${this.workspace.file(this.selected).rawPath}`:this.selected||"Diff"))
         .when(this.stagedView,e=>e.child(div().px(6).rounded(RADIUS.control).text_size(11).text_color(t.foreground).child("Staged")))
         .when(this.detailLoading,e=>e.child(div().text_size(11).text_color(t.dim).child("Refreshing…")))))
       .when(!compact&&Boolean(this.detailError),e=>e.child(div().px(8).text_size(11).text_color(t.dim).child(this.detailError)))

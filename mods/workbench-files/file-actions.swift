@@ -2,6 +2,8 @@
 import AppKit
 import Darwin
 import Foundation
+import PDFKit
+import ImageIO
 
 struct ActionError: LocalizedError {
     let message: String
@@ -70,8 +72,50 @@ func copyItem(_ source: URL, into directory: URL, duplicate: Bool) throws -> URL
     throw ActionError("Could not find an available copy name.")
 }
 
+// Only the displayed page/frame is rasterized. Herdr's image loader reads from
+// its own home, so return a disposable PNG rather than copying the source PDF.
+func preview(_ request: [String: Any]) throws -> [String: Any] {
+    let file = try url(request["path"] as? String ?? "")
+    let home = try url(request["home"] as? String ?? "")
+    let size = 3072
+    var page = 1, pages = 1
+    let bitmap: NSBitmapImageRep
+    if file.pathExtension.lowercased() == "pdf" {
+        guard let pdf = PDFDocument(url: file) else { throw ActionError("Cannot open this PDF.") }
+        guard !pdf.isLocked else { throw ActionError("This PDF requires a password. Open it in Preview.") }
+        pages = pdf.pageCount
+        page = min(pages, max(1, request["page"] as? Int ?? 1))
+        guard page > 0, let item = pdf.page(at: page - 1) else { throw ActionError("PDF page unavailable.") }
+        let bounds = item.bounds(for: .cropBox)
+        guard bounds.width > 0, bounds.height > 0 else { throw ActionError("Invalid PDF page size.") }
+        let scale = CGFloat(size) / max(bounds.width, bounds.height)
+        let target = NSSize(width: max(1,bounds.width * scale), height: max(1,bounds.height * scale))
+        let thumbnail = item.thumbnail(of: target, for: .cropBox)
+        guard let cg = thumbnail.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            throw ActionError("Could not render this PDF page.")
+        }
+        bitmap = NSBitmapImageRep(cgImage: cg)
+    } else {
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: size]
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            throw ActionError("Could not decode this image.")
+        }
+        bitmap = NSBitmapImageRep(cgImage: cg)
+    }
+    let relative = "data/workbench-editor/previews/\(UUID().uuidString).png"
+    let target = home.appendingPathComponent(relative)
+    try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true,
+                           attributes: [.posixPermissions: 0o700])
+    guard let data = bitmap.representation(using: .png, properties: [:]) else { throw ActionError("Preview unavailable.") }
+    try data.write(to: target, options: .withoutOverwriting)
+    return ["path": relative, "width": bitmap.pixelsWide, "height": bitmap.pixelsHigh, "page": page, "pages": pages]
+}
+
 func perform(_ request: [String: Any]) throws -> [String: Any] {
     let action = request["action"] as? String ?? ""
+    if action == "preview" { return try preview(request) }
     if action == "trashFiles", let files = request["files"] as? [[String: String]] {
         // Commit rows may represent submodules or stale paths. Never trash a directory
         // or follow a replaced parent symlink outside the selected checkout.
@@ -109,10 +153,19 @@ func perform(_ request: [String: Any]) throws -> [String: Any] {
         _ = fm.fileExists(atPath: path.path, isDirectory: &isDir)
         return ["path": path.path, "token": try identity(path.path), "directory": isDir.boolValue,
                 "paths": clipboard(board), "change": board.changeCount]
-    case "rename":
+    case "rename", "new-file", "new-folder":
         let name = request["name"] as? String ?? ""
         guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains(":"), !name.contains("\0") else {
             throw ActionError("Enter a filename without / or :.")
+        }
+        if action != "rename" {
+            let child = path.appendingPathComponent(name, isDirectory: action == "new-folder")
+            if action == "new-folder" {
+                try fm.createDirectory(at: child, withIntermediateDirectories: false)
+            } else {
+                try Data().write(to: child, options: .withoutOverwriting)
+            }
+            return ["path": child.path]
         }
         let destination = path.deletingLastPathComponent().appendingPathComponent(name)
         if destination.path == path.path { return ["path": path.path] }

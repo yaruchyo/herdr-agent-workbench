@@ -33,6 +33,7 @@ export default class Navigation extends View {
     if (checking()) return;
     if (this.role === "projects") {
       // Selection requests are window transitions, not restart state.
+      put('project-order-preview',null);
       put("terminal-selection",null);
       put("terminal-creations",[]);
       put("project-opening",null);
@@ -583,7 +584,10 @@ export default class Navigation extends View {
     if(!this.drag)return;
     if(event.pressed_button!=="left"||!this.validDrag()){this.cancelDrag(cx);return;}
     const drag=this.drag,wasActive=drag.active;
+    const previous=drag.order.indexOf(drag.id);
     drag.update(event.position,event.bounds,this.role==="terminals"?this.scroll.offset().x:0);
+    // Share only slot changes. Keep the real project order stable until drop.
+    if(this.role==='projects'&&drag.order[previous]!==drag.id)put('project-order-preview',[...drag.order]);
     if(drag.active&&!wasActive){this.handle.focus();this.topTab=drag.id;}
     if(drag.active){this.scheduleDragScroll(cx);cx.notify();}
   }
@@ -610,6 +614,7 @@ export default class Navigation extends View {
 
   cancelDrag(cx) {
     const drag=this.drag;this.drag=null;
+    if(drag?.active&&this.role==='projects')put('project-order-preview',null);
     this.dragScroll?.cancel();this.dragScroll=null;
     this.restoreDragFocus(drag);
     if(drag)cx.notify();
@@ -631,6 +636,7 @@ export default class Navigation extends View {
       if(this.role==="projects")this.chooseProject((get("projects")||[]).find(p=>p.id===drag.id));
       else {const p=visibleProject();this.chooseTerminal(p.tabs.find(t=>t.tab===drag.id),p);}
     }
+    if(drag.active&&this.role==='projects')put('project-order-preview',null);
     this.restoreDragFocus(drag);
     cx.notify();
   }

@@ -1,6 +1,6 @@
 # Agent Workbench
 
-A dark, PyCharm-inspired Herdr window with project tabs across the top, an editor
+A dark Herdr window with project tabs across the top, an editor
 or Commit view above the terminal dock, and a project-grouped Agents panel on the
 right. Git history and worktrees occupy the same lower dock as terminals.
 

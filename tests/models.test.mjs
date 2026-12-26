@@ -165,6 +165,27 @@ test('Navigation coalesces structural sync and queued layout commands during rep
 
 import { withProjects, closeAction, projectGroups } from '../mods/workbench-agents/model.js';
 
+test('Agents follows a project drag, restores on cancel and keeps the drop order',()=>{
+  const ids=['A','B','C','D'],projects=ids.map(id=>({id,name:id,tabs:[]}));
+  const state=new Map([['agent-workbench.projects',projects]]);
+  globalThis.testHerdr={state,settings:{zoom:1},window:{active:true}};
+  const nav=Object.assign(Object.create(Navigation.prototype),{role:'projects',handle:{focus(){},is_focused:()=>false}});
+  const groups=projectGroups(['D1','C1','C2','B1','A1'].map(address=>({address,projectId:address[0]})));
+  const chats=()=>withProjects(groups,state.get('agent-workbench.projects'),[],undefined,state.get('agent-workbench.project-order-preview'))
+    .flatMap(g=>g.members.map(m=>m.address));
+  const cx={notify(){}},bounds={x:0,y:0,width:400,height:30},event={position:{x:350,y:15},bounds,pressed_button:'left'};
+  const move=()=>{
+    nav.drag=new TabDrag({kind:'projects',project:null,id:'C',ids,widths:{A:100,B:100,C:100,D:100},gap:0,zoom:1,
+      position:{x:250,y:15},grab:{x:50,y:15},bounds});
+    nav.updateDrag(event,cx);
+  };
+  move();assert.deepEqual(chats(),['A1','B1','D1','C1','C2']);
+  nav.cancelDrag(cx);assert.deepEqual(chats(),['A1','B1','C1','C2','D1']);
+  move();nav.finishDrag(event,cx);
+  assert.equal(state.get('agent-workbench.project-order-preview'),null);
+  assert.deepEqual(chats(),['A1','B1','D1','C1','C2']);
+});
+
 test('every open project gets a heading in project order, fallback groups follow', () => {
   const groups=projectGroups([{address:'a',groupKey:'b',project:'B'},{address:'x',groupKey:'bg',project:'Background'}]);
   const result=withProjects(groups,[{id:'a',name:'A'},{id:'b',name:'B'}]);
