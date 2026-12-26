@@ -470,7 +470,36 @@ export default class Files extends View {
 
   physical(path) { return physicalPath(this.context, path); }
   logical(file) { return logicalPath(this.context, file); }
+  // Editor tab activation and plain tree clicks both start a fresh selection.
+  set file(path) {
+    this.anchor = this.lead = path;
+    this.selectedPaths = new Set(path ? [path] : []);
+  }
+  get file() { return this.lead; }
   selectedRow() { return this.visibleRows?.find(row => row.path === this.file); }
+  extendSelection(path, event, cx) {
+    const {shift,platform}=event.modifiers||{};
+    if(!shift&&!platform)return false;
+    cx.stop_propagation();this.treeFocus.focus();
+    const rows=this.visibleRows,index=rows.findIndex(row=>row.path===path);
+    const start=rows.findIndex(row=>row.path===this.anchor);
+    this.cursor=index;
+    if(shift && start>=0){
+      if(!platform)this.selectedPaths.clear();
+      for(const row of rows.slice(Math.min(start,index),Math.max(start,index)+1))this.selectedPaths.add(row.path);
+    }else{
+      this.anchor=path;
+      if(platform&&this.selectedPaths.has(path))this.selectedPaths.delete(path);
+      else this.selectedPaths.add(path);
+    }
+    this.lead=this.selectedPaths.has(path)?path:[...this.selectedPaths].at(-1)||null;
+    cx.notify();return true;
+  }
+  selectAll(cx) {
+    this.selectedPaths=new Set(this.visibleRows.map(row=>row.path));
+    this.anchor=this.lead=this.visibleRows[this.cursor]?.path||this.visibleRows[0]?.path||null;
+    cx.stop_propagation();cx.notify();
+  }
   selectRow(path, cx) {
     this.file = path;
     this.cursor = this.visibleRows.findIndex(row => row.path === path);
@@ -484,6 +513,14 @@ export default class Files extends View {
   show(path, cx) {
     if (!path || !cx) return;
     this.editor.open(path.startsWith("/") ? path : this.physical(path), cx);
+  }
+  deletedPaths(paths,cx) {
+    this.file=null;
+    this.queueTreeRefresh(paths);
+    this.context.catchUp=true;
+    this.refresh(cx);
+    if(this.search)this.runSearch(cx);
+    cx.notify();
   }
   fileActionCompleted(menu, action, result, cx) {
     const source = menu.relative, destination = result.path ? this.logical(result.path) : null;
@@ -564,19 +601,31 @@ export default class Files extends View {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = folders.has(path), real = this.physical(path);
       this.visibleRows.push({path,dir:entry.dir});
-      const row = h_flex().id(`file-${path}`).h(24).flex_none().pl(8 + depth * 16).pr(8).gap(5).items_center().rounded(RADIUS.control).cursor_pointer().bg(this.file===path?t.selected:t.background).hover(s => s.bg(this.file===path?t.selected:t.hover))
+      const selected=this.selectedPaths?.has(path);
+      const row = h_flex().id(`file-${path}`).h(24).flex_none().pl(8 + depth * 16).pr(8).gap(5).items_center()
+        .when(!selected,e=>e.rounded(RADIUS.control))
+        .cursor_pointer().bg(selected?t.selected:t.background).hover(s => s.bg(selected?t.selected:t.hover))
         .when(real !== `${this.root}/${path}`, e => e.tooltip(real))
-        .when(entry.dir,e=>e.on_mouse_down('left',(_e,cx)=>cx.stop_propagation())
-          .on_click((_e,cx)=>{this.selectRow(path,cx);this.toggle(path,cx);}))
-        .when(!entry.dir,e=>e.on_mouse_down("left",(event,cx)=>{
+        .on_mouse_down('left',(event,cx)=>{
+          if(this.extendSelection(path,event,cx))return;
           this.selectRow(path,cx);
-          this.editor.startDrag(this.physical(path),null,event,cx,true);
-        }))
+          if(entry.dir){cx.stop_propagation();this.toggle(path,cx);}
+          else this.editor.startDrag(this.physical(path),null,event,cx,true);
+        })
         .child(entry.dir ? svg(`mods/workbench-nav/icons/${open ? "chevronDown" : "chevronRight"}.svg`).size(16).flex_none().text_color(t.dim) : div().w(16).flex_none())
         .child(entry.dir ? svg('mods/workbench-nav/icons/folder.svg').size(16).flex_none().text_color(t.muted) : fileIcon(path,t))
         .child(div().flex_1().min_w(0).truncate().child(entry.name));
       out.push(this.actions ? this.actions.target(path,entry.dir,row) : row);
       if (entry.dir && open) this.rows(path, depth + 1, out, t);
+    }
+    // Join adjacent highlights in display order, including across folder boundaries.
+    if (depth === 0 && this.selectedPaths?.size) {
+      const selected = i => this.selectedPaths.has(this.visibleRows[i]?.path);
+      for (let i=0; i<out.length; i++) {
+        if (!selected(i)) continue;
+        if (!selected(i-1)) out[i].rounded_t(RADIUS.control);
+        if (!selected(i+1)) out[i].rounded_b(RADIUS.control);
+      }
     }
     return out;
   }
@@ -623,6 +672,7 @@ export default class Files extends View {
            this.selectRow(null,cx);this.actions.show('',true,cx,event);
          })
          .on_key_down((e,cx)=>{
+           if(e.keystroke==='cmd-a'||(e.key==='a'&&e.modifiers?.platform)){this.selectAll(cx);return;}
            if(e.key==='f10'&&e.modifiers?.shift){this.actions?.showSelected(cx);cx.stop_propagation();return;}
           if(e.key==="up"||e.key==="down"){this.cursor=Math.max(0,Math.min(this.visibleRows.length-1,this.cursor+(e.key==="down"?1:-1)));const row=this.visibleRows[this.cursor];if(row)this.selectRow(row.path,cx);if(row&&!row.dir)this.show(row.path,cx);cx.stop_propagation();}
           else if(["left","right","enter"].includes(e.key)){const row=this.visibleRows[this.cursor],folders=this.tree().folders;if(row?.dir){if(e.key==="enter"||(e.key==="right"&&!folders.has(row.path))||(e.key==="left"&&folders.has(row.path)))this.toggle(row.path,cx);}else if(row)this.show(row.path,cx);cx.stop_propagation();}
@@ -631,7 +681,14 @@ export default class Files extends View {
        .when(!this.search && this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))));
     const preview = this.editor.render(cx);
     const cursorIndex = this.visibleRows.findIndex(row => row.path === cursorPath);
-    if(!this.reviewCompact)this.cursor = cursorIndex >= 0 ? cursorIndex : Math.max(0, Math.min(this.cursor, this.visibleRows.length - 1));
+    if(!this.reviewCompact){
+      this.cursor = cursorIndex >= 0 ? cursorIndex : Math.max(0, Math.min(this.cursor, this.visibleRows.length - 1));
+      if(this.selectedPaths?.size>1){
+        const visible=new Set(this.visibleRows.map(row=>row.path));
+        for(const path of this.selectedPaths)if(!visible.has(path))this.selectedPaths.delete(path);
+        if(!visible.has(this.lead))this.lead=[...this.selectedPaths].at(-1)||null;
+      }
+    }
     return workspaceFrame("workbench-files", t).overflow_hidden().relative()
       .track_focus(this.editor.dragHandle)
       .when(Boolean(this.actions),e=>e.on_mouse_down("right",(event,cx)=>this.actions.popup.position(event,cx)).child(this.actions.layer(t)))

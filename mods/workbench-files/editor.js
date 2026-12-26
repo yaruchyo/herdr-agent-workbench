@@ -239,7 +239,8 @@ export class EditorArea {
     }
   }
   applyFileOperation(operation, source, destination) {
-    const matches = file => file === source || file.startsWith(source + '/');
+    const sources = Array.isArray(source) ? source : [source];
+    const matches = file => sources.some(path=>file === path || file.startsWith(path + '/'));
     const remap = file => matches(file) ? destination === null ? null : destination + file.slice(source.length) : file;
     const mapKeys = values => Object.fromEntries(Object.entries(values || {}).map(([file,value]) => {
       const next = remap(file); return [next,next && matches(file) && !isMarkdown(next) ? 'source' : value];

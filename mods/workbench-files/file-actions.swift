@@ -145,6 +145,32 @@ func perform(_ request: [String: Any]) throws -> [String: Any] {
     // replacing the person's general clipboard. The mod always uses general.
     let board = (request["pasteboard"] as? String).map { NSPasteboard(name: .init($0)) } ?? .general
     if action == "clipboard" { return ["paths": clipboard(board), "change": board.changeCount] }
+    if ["selection-info", "selection-copy", "selection-delete"].contains(action) {
+        guard let paths = request["paths"] as? [String], !paths.isEmpty else { throw ActionError("No files selected.") }
+        let targets = try paths.map(url)
+        guard !targets.contains(where: { $0.path == "/" }) else { throw ActionError("Invalid selection.") }
+        let tokens = try targets.map { try identity($0.path) }
+        if action != "selection-info" || request["tokens"] != nil {
+            guard request["tokens"] as? [String] == tokens else {
+                throw ActionError("The selection changed. Open the menu again.")
+            }
+        }
+        if action == "selection-info" { return ["tokens": tokens] }
+        if action == "selection-copy" {
+            board.clearContents()
+            guard board.writeObjects(targets.map { $0 as NSURL }) else { throw ActionError("Could not copy the selection.") }
+            return ["change": board.changeCount]
+        }
+        var completed: [String] = [], errors: [String] = []
+        for (index, target) in targets.enumerated() {
+            do {
+                try verify(target.path, tokens[index])
+                try fm.trashItem(at: target, resultingItemURL: nil)
+                completed.append(paths[index])
+            } catch { errors.append("\(target.lastPathComponent): \(error.localizedDescription)") }
+        }
+        return ["paths": completed, "errors": errors]
+    }
     let path = try url(request["path"] as? String ?? "")
     try verify(path.path, request["token"] as? String)
     switch action {
@@ -208,9 +234,14 @@ func perform(_ request: [String: Any]) throws -> [String: Any] {
 }
 
 do {
-    guard CommandLine.arguments.count == 2,
-          let data = CommandLine.arguments[1].data(using: .utf8),
-          let request = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+    let args = CommandLine.arguments
+    let data: Data
+    if args.count == 3, args[1] == "--selection" {
+        data = try Data(contentsOf: url(args[2]))
+    } else if args.count == 2 {
+        data = Data(args[1].utf8)
+    } else { throw ActionError("Expected one JSON request argument.") }
+    guard let request = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
         throw ActionError("Expected one JSON request argument.")
     }
     let result = try perform(request)

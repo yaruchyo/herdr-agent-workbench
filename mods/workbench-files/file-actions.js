@@ -3,9 +3,21 @@ import { v_flex, h_flex, Input, InputState } from 'gpui-base';
 import { appHome, checking, exec, window, notify } from 'herdr';
 import { RADIUS, WORKSPACE } from './geometry.js';
 import { createContextMenu } from './context-menu.js';
+import * as fs from 'fs/promises';
 
 const basename = path => path.split('/').pop();
 const parent = path => path.slice(0, path.lastIndexOf('/')) || '/';
+
+// Use physical ancestry: a nested repository may be mounted in a different checkout.
+export function selectionRoots(items) {
+  const selected=new Set(items.map(item=>item.path));
+  return [...selected].filter(path=>{
+    for(let ancestor=parent(path);ancestor!=='/';ancestor=parent(ancestor)){
+      if(selected.has(ancestor))return false;
+    }
+    return true;
+  });
+}
 
 export class FileActions {
   constructor(owner, cx) {
@@ -15,7 +27,16 @@ export class FileActions {
     this.name.on('submit', (_e, cx) => this.submitName(cx));
   }
   async call(request) {
-    const result = await exec(`${appHome()}/mods/workbench-files/file-actions-macos`, [JSON.stringify(request)], {timeout: 600000});
+    // Large selections can exceed the macOS command line limit.
+    const json=JSON.stringify(request),helper=`${appHome()}/mods/workbench-files/file-actions-macos`;
+    let result;
+    if(json.length<32000)result=await exec(helper,[json],{timeout:600000});
+    else {
+      const folder=`${appHome()}/data/workbench-editor`,file=`${folder}/selection-${Date.now()}-${Math.random()}.json`;
+      await fs.mkdir(folder,{recursive:true});
+      try {await fs.writeFile(file,json);result=await exec(helper,['--selection',file],{timeout:600000});}
+      finally {await fs.unlink(file).catch(()=>{});}
+    }
     let value;
     try { value = JSON.parse(result.stdout); } catch { throw Error(result.stderr || 'File action failed.'); }
     if (result.code || value.error) throw Error(value.error || result.stderr || 'File action failed.');
@@ -28,10 +49,15 @@ export class FileActions {
     this.name.blur();
     const menu = { context: this.owner.context, relative: path, directory, createOnly, index: 0,
       path: this.owner.physical(path), local: !this.owner.on && window()?.platform === 'macos' };
+    if(!createOnly&&path&&this.owner.selectedPaths?.has(path)&&this.owner.selectedPaths.size>1){
+      const items=this.owner.visibleRows.filter(row=>this.owner.selectedPaths.has(row.path))
+        .map(row=>({relative:row.path,path:this.owner.physical(row.path)}));
+      if(items.length>1){menu.items=items;menu.paths=selectionRoots(items);}
+    }
     this.menu = menu; this.popup.open(event); this.focus.focus(); cx.notify();
     if (menu.local) cx.spawn(async cx => {
       try {
-        const info = await this.call({action:'info',path:menu.path});
+        const info = await this.call(menu.paths?{action:'selection-info',paths:menu.paths}:{action:'info',path:menu.path});
         if (this.menu === menu && this.valid(menu)) {
           menu.info = info;
           if (menu.submitPending) this.submitName(cx);
@@ -56,6 +82,15 @@ export class FileActions {
     if (!this.valid(menu)) return [];
     const ready = menu.local && Boolean(menu.info), item = Boolean(menu.relative);
     const rows = [], add = (id,label,enabled=true) => rows.push({id,label,enabled}), separator = () => rows.push({separator:true});
+    if(menu.items){
+      const count=menu.items.length;
+      add('copy',`Copy (${count})`,ready);
+      add('copy-path',`Copy Absolute Paths (${count})`);
+      add('copy-relative',`Copy Relative Paths (${count})`);
+      add('copy-name',`Copy Filenames (${count})`);
+      separator();add('delete',`Delete (${count})`,ready);
+      return rows;
+    }
     if (menu.directory) {
       add('new-file', 'New File', menu.local);
       add('new-folder', 'New Folder', menu.local);
@@ -89,7 +124,8 @@ export class FileActions {
       if (menu.directory) { if (!this.owner.folders.has(menu.relative)) this.owner.toggle(menu.relative, cx); }
       else this.owner.show(menu.relative, cx);
     } else if (item.id.startsWith('copy-')) {
-      cx.write_to_clipboard(item.id === 'copy-name' ? basename(menu.path) : item.id === 'copy-relative' ? menu.relative || '.' : menu.path);
+      cx.write_to_clipboard((menu.items||[menu]).map(entry=>item.id==='copy-name'?basename(entry.path):
+        item.id==='copy-relative'?entry.relative||'.':entry.path).join('\n'));
       this.dismiss(cx);
     } else this.execute(item.id, menu, cx);
   }
@@ -111,6 +147,28 @@ export class FileActions {
       let operation;
       try {
         if (!this.valid(menu)) throw Error('The selected project changed.');
+        if(menu.paths){
+          const {paths}=menu;
+          await this.call({action:'selection-info',paths,tokens:menu.info.tokens});
+          if(!this.valid(menu))throw Error('The selected project changed.');
+          operation=await this.owner.editor.beginFileOperation(paths,null,cx);
+          if(!this.valid(menu))throw Error('The selected project changed.');
+          // Autosave can replace an open file's inode. Only refresh those tokens.
+          const opened=new Set(operation.docs.map(doc=>doc.file));
+          const tokens=menu.info.tokens.slice();
+          if(paths.some(path=>opened.has(path))){
+            const info=await this.call({action:'selection-info',paths});
+            paths.forEach((path,i)=>{if(opened.has(path))tokens[i]=info.tokens[i];});
+          }
+          if(!this.valid(menu))throw Error('The selected project changed.');
+          const result=await this.call({action:`selection-${action}`,paths,tokens});
+          if(action==='delete'&&result.paths.length){
+            this.owner.editor.applyFileOperation(operation,result.paths,null);
+            if(this.valid(menu))this.owner.deletedPaths(result.paths,cx);
+          }
+          if(result.errors?.length)throw Error(result.errors.join('\n'));
+          return;
+        }
         if (action === 'new-file' || action === 'new-folder') {
           await this.call({action, path:menu.path, token:menu.info.token, name});
           // Keep the checkout's path spelling even if Foundation normalized a symlink.
@@ -191,7 +249,10 @@ export class FileActions {
   }
   target(path, directory, row) {
     return row.on_mouse_down('right',(event,cx) => {
-      if (path) { this.rowPress = true; this.owner.selectRow(path,cx); }
+      if (path) {
+        this.rowPress = true;
+        if(!this.owner.selectedPaths?.has(path))this.owner.selectRow(path,cx);
+      }
       this.show(path,directory,cx,event);
     });
   }
