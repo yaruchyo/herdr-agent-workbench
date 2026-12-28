@@ -42,6 +42,7 @@ const SERVICE_STATES = {
 const PHASES = {preparing:"Preparing", switching:"Switching to", recovering:"Restoring after", failed:"Failed", stopped:"Stopped", ready:"Preview"};
 // The cards stay until their settle spring has come to rest.
 const LANDING_MS = TAB_MOTION.settle.response + 120;
+const AGENT_CLOSE = {duration:350, easing:'ease-out'};
 // Services rows for a drag card: project headings, then groups with their counts.
 const servicesPreviewLines = projects => projects.flatMap(p => [{heading:true, text:p.name},
   ...p.members.flatMap(b => b.plain ? b.members.map(s => ({text:s.label})) : [{text:b.name, meta:b.group ? `${b.running}/${b.total}` : ""}])]).slice(0, 14);
@@ -499,14 +500,25 @@ export default class WorkbenchAgents extends View {
     const heights=Object.fromEntries(blocks.map(b=>[b.id,b.members.length*CHROME.historyRowHeight]));
     const drag=this.drag?.active&&this.drag.project===group.id?this.drag:null;
     const landing=this.landing?.project===group.id?this.landing:null;
+    // Keep rows and headings in sync across redraws only while the strip shrinks.
+    const strips=this.agentStrips??=new Map();
+    const count=group.members.length, now=Date.now();
+    const previous=strips.get(group.id) ?? {count,until:0};
+    let until=previous.until;
+    if(drag || landing || count>previous.count) until=0;
+    else if(count<previous.count) until=now+AGENT_CLOSE.duration;
+    strips.set(group.id,{count,until});
+    const closing=now<until;
     const order=[...(drag?.order||landing?.order||ids),...blocks.filter(b=>!b.tab).map(b=>b.id)].filter(id=>byId.has(id));
     const slots=tabSlots(order,heights,0), topId=drag?.id||blocks.find(b=>b.members.some(a=>a.address===this.topAgent))?.id;
     const painted=[...slots.filter(s=>s.id!==topId),...slots.filter(s=>s.id===topId)];
     return div().id(`agent-strip-${group.id}`).relative().w_full().flex_none()
-      .h(group.members.length*CHROME.historyRowHeight)
+      .h(count*CHROME.historyRowHeight)
+      .transition('height',closing?AGENT_CLOSE:0)
       .on_window_mouse_move(event=>{ (this.agentBounds||={})[group.id]=event.bounds; })
       .children(painted.flatMap(slot=>byId.get(slot.id).members.map((a,index)=>tabMotion({
         id:`agent-motion-${a.address}`,left:0,top:(drag?.id===slot.id?drag.left:slot.left)+index*CHROME.historyRowHeight,
+        topTransition:closing?AGENT_CLOSE:null,
         height:CHROME.historyRowHeight,held:drag?.id===slot.id,fill:true,child:renderRow(a).w_full().min_w(0),
       }))))
       .when(Boolean(drag?.valid),e=>e.child(div().id('agent-insertion').absolute().left(0).w(2)
@@ -1010,6 +1022,9 @@ export default class WorkbenchAgents extends View {
     const connections=machines();
     const groups = withProjects(projectGroups(rows), shared(KEY + "projects") || [], shared(KEY+'closed-projects')||[], connections,
       shared(KEY+'project-order-preview'));
+    if(this.agentStrips) for(const id of this.agentStrips.keys()) {
+      if(!groups.some(group=>group.id===id))this.agentStrips.delete(id);
+    }
     const notice=!connections.length||connections.some(m=>m.layout==='loading')?'Loading agents…':
       connections.some(m=>m.layout==='unavailable')?'Some machines are unavailable':null;
     if(this.agentTitle?.edit&&!rows.some(a=>a.address===this.agentTitle.history.state.target.address))this.agentTitle.cancel(cx);

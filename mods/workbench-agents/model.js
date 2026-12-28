@@ -138,7 +138,7 @@ export function withProjects(groups, projects, closedProjects = [], machines = [
 export function closeAction(row, panes) {
   if (!row.pane) return {command:"terminal.kill", args:{terminal:row.address}};
   const siblings = panes.filter(p => p.tab === row.tab && p.terminal);
-  return siblings.length > 1 ? {command:"pane.close", args:{pane:row.pane}} : {command:"tab.close", args:{id:row.tab}};
+  return siblings.length > 1 ? {command:"pane.close", args:{pane:row.pane}} : {command:"tab.close", args:{id:row.tab, confirmed:true}};
 }
 
 export const findNode = (node, id) => node?.id === id ? node :

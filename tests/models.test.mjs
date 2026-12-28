@@ -194,12 +194,12 @@ test('every open project gets a heading in project order, fallback groups follow
 
 test('closing a row targets its pane in split tabs, its tab otherwise, or the background terminal', () => {
   const panes=[{tab:'t1',pane:'p1',terminal:'a'},{tab:'t2',pane:'p2',terminal:'b'},{tab:'t2',pane:'p3',terminal:'c'},{tab:'t2',pane:'m',terminal:null}];
-  assert.deepEqual(closeAction({address:'a',pane:'p1',tab:'t1'},panes),{command:'tab.close',args:{id:'t1'}});
+  assert.deepEqual(closeAction({address:'a',pane:'p1',tab:'t1'},panes),{command:'tab.close',args:{id:'t1',confirmed:true}});
   assert.deepEqual(closeAction({address:'b',pane:'p2',tab:'t2'},panes),{command:'pane.close',args:{pane:'p2'}});
   assert.deepEqual(closeAction({address:'kid',pane:null,tab:null},panes),{command:'terminal.kill',args:{terminal:'kid'}});
 });
 
-test('vertical agent motion previews the same magnetic slots and springs as terminal tabs', () => {
+test('vertical agent motion previews the same magnetic slots and springs as terminal tabs', t => {
   const key=n=>'agent-workbench.'+n;
   const project={id:'p',name:'Project',tabs:['a','shell','b','c'].map(tab=>({tab}))};
   const other={id:'q',name:'Other',tabs:[{tab:'d'}]};
@@ -210,12 +210,13 @@ test('vertical agent motion previews the same magnetic slots and springs as term
     [key('project'),'p'],[key('history-terminal'),'one']]);
   const calls=[];
   const element=()=>{
-    const node={styles:{},nodes:[],events:{},springs:{}};
+    const node={styles:{},nodes:[],events:{},springs:{},transitions:{}};
     const e=new Proxy(node,{get:(target,k)=>k in target?target[k]:(...args)=>{
       if(k==='when'){if(args[0])args[1](e);}
       else if(k==='child')node.nodes.push(args[0]);
       else if(k==='children')node.nodes.push(...args[0]);
       else if(k==='spring')node.springs[args[0]]=args[1];
+      else if(k==='transition')node.transitions[args[0]]=args[1];
       else if(k.startsWith('on_'))node.events[k+(typeof args[0]==='string'?':'+args[0]:'')]=args.at(-1);
       else node.styles[k]=args[0];
       return e;
@@ -290,6 +291,24 @@ test('vertical agent motion previews the same magnetic slots and springs as term
   calls.length=0;
   state.set(key('move-terminal-request'),{project:'p',from:'a',target:'c',after:true,order:['a','shell','b','c']});
   nav.command('move-terminal',cx);assert.deepEqual(state.get(key('tab-order')).p,['c','a','shell','b']);
+
+  // Closing a middle chat moves its trailing rows and the next heading together.
+  const clock=t.mock.method(Date,'now',()=>1000);
+  const full=render();
+  terminals.find(t=>t.address==='one').state='finished';
+  const shorter=render();
+  assert.equal(full.styles.h-shorter.styles.h,30);
+  assert.deepEqual(shorter.transitions.height,{duration:350,easing:'ease-out'});
+  assert.deepEqual(positions(),{three:0,two:30,helper:60,split:90});
+  for(const n of motions().values()) {
+    assert.deepEqual(n.transitions.top,shorter.transitions.height);
+    assert.equal(n.springs.top,undefined);
+  }
+  clock.mock.mockImplementation(()=>1351);
+  nav.saveTerminalOrder('p',['b','a','shell','c']);
+  assert.deepEqual(motions().get('three').springs.top,TAB_MOTION.settle);
+  view.startDrag(row('three'),press(190),cx);view.updateDrag(move(120),cx);
+  assert.deepEqual(motions().get('three').springs.top,TAB_MOTION.follow);
 });
 
 test('vertical TabDrag retains horizontal magnetic behavior at different zooms',()=>{
