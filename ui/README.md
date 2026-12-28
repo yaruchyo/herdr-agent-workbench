@@ -72,7 +72,8 @@ Group headers and managed server rows share `servicesRowHeight` (30),
 `servicesRowPaddingX` (6), `servicesRowGap` (6) and `servicesChevronSize` (12).
 Top-level chevrons and titles align; group members retain their 8 px indentation.
 
-The history header shows only Your messages. The existing companion folder watch
+The history header shows the conversation title or **Your messages** when no
+conversation is selected. The existing companion folder watch
 refreshes it automatically; failed reads/watches retry after four seconds while
 the panel is open. Agent-row drops send captured tab IDs/order to Navigation's
 `moveTerminal` / `saveTerminalOrder`, so terminal tabs and Agents share `tab-order`.

@@ -20,9 +20,6 @@ if [[ ! -f "$HERDR_APP_HOME/mods/workspace-status/main.js" ]]; then
 fi
 
 python3 -B "$ROOT/scripts/sync-workbench-ui.py"
-if [[ "${1:-}" == --with-opencode-history ]]; then
-  python3 -B "$ROOT/scripts/install-opencode-history.py"
-fi
 
 # Parse the key files before building or installing anything.
 python3 -B - "$ROOT" <<'PY'
@@ -46,6 +43,10 @@ SOURCE="$ROOT/mods/workbench-files/file-actions.swift"
 if [[ ! -x "$HELPER" || "$SOURCE" -nt "$HELPER" ]]; then
   echo "Building the macOS file helper…"
   swiftc -O "$SOURCE" -o "$HELPER"
+fi
+
+if [[ "${1:-}" == --with-opencode-history ]]; then
+  python3 -B "$ROOT/scripts/install-opencode-history.py"
 fi
 
 python3 -B - "$ROOT" <<'PY'
@@ -125,10 +126,12 @@ RUNNER="$HERDR_APP_HOME/mods/workbench-agents/herdr_run.py"
 LINK="$HOME/.local/bin/herdr-run"
 chmod +x "$RUNNER"
 mkdir -p "$(dirname "$LINK")"
-if [[ -e "$LINK" && ! -L "$LINK" ]]; then
-  echo "Kept existing $LINK (not a link); herdr-run was not linked."
+if [[ -L "$LINK" || -e "$LINK" ]]; then
+  if [[ ! "$LINK" -ef "$RUNNER" ]]; then
+    echo "Kept existing $LINK; use $RUNNER for this installation."
+  fi
 else
-  ln -sfn "$RUNNER" "$LINK"
+  ln -s "$RUNNER" "$LINK"
 fi
 
 echo 'Done. Choose agent-workbench in Herdr Settings, or run:'
