@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { RADIUS, TABS, CHROME, WORKSPACE } from "./geometry.js";
-import { frostedSelection } from "./selection.js";
+import { frostedSelection, selectionBubble } from "./selection.js";
 import { tabBar, tabViewport, tabSurface, tabLabel, tabClose } from "./tabs.js";
 import { h_flex, v_flex, ScrollHandle, Popup } from "gpui-base";
 import { spaces, machines, panes, focused, theme, shared, setShared, props, exec, run, pickFolder,
@@ -720,16 +720,15 @@ export default class Navigation extends View {
 
   projectTab(p,preview=false,measure=false) {
     const t=theme(),selected=p.id===get("project");
-    return h_flex().id(`${measure?"measure-project":preview?"drag-project":"project"}-${p.id}`).h(CHROME.projectTabHeight).px(12).gap(6).items_center().flex_1().min_w(0).rounded(RADIUS.control)
-      .bg(preview?t.surface:selected?t.selected:t.canvas)
-      .when(selected&&!preview,e=>frostedSelection(e,t,CHROME.projectTabHeight))
-      .when(preview,e=>e.border_1().border_color(t.muted))
+    const id=`${measure?"measure-project":preview?"drag-project":"project"}-${p.id}`;
+    return selectionBubble(id,t,selected,{height:28,hitHeight:CHROME.projectTabHeight,preview})
+      .flex_1().min_w(0).when(!preview,e=>e.bg(t.canvas))
       .text_color(selected?t.foreground:t.muted)
-      .when(!preview&&!measure,e=>e.cursor_pointer().hover(s=>s.bg(selected?t.selected:t.hover))
+      .when(!preview&&!measure,e=>e.cursor_pointer()
         .when(!this.drag?.active,e=>e.tooltip(p.root+(p.on?` · ${p.on}`:"")))
         .on_mouse_down("left",(event,cx)=>this.startDrag(p.id,event,cx)))
       .child(div().size(20).flex_none())
-      .child(div().flex_1().min_w(0).truncate().text_center().text_size(12).child(p.name))
+      .child(div().flex_1().min_w(0).truncate().text_center().child(p.name))
       .child(preview||measure?div().size(20).flex_none().child(icon("closeSmall",14)):
         this.closeButton(`close-project-${p.id}`,"Close project and stop managed services",cx=>this.closeProject(p.id,cx)));
   }

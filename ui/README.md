@@ -157,8 +157,13 @@ the shared tab dimensions.
 their own select/close/drag handlers; the component owns typography, dimensions,
 label/icon slots, close hit targets, colors and scrolling presentation.
 
-- Common dimensions: 30 px tab in a 34 px bar, 2 px bar inset/gap, 10 px horizontal
-  tab padding, 6 px content gap, 70–260 px width range.
+- Common dimensions: 30 px tab in a 34 px bar, 2 px bar inset/gap, 8 px horizontal
+  tab padding, 5 px content gap, 70–260 px width range. `selectionBubble` centers
+  a 28 px highlight for project tabs and a 26 px highlight for file and terminal
+  tabs and agent and message rows. All use a 30 px hit target.
+  Pass `selectionBubble(id, theme, selected, overrides)` only the differences
+  from `geometry.json` defaults, e.g. `{height: 28}` or `{glass: false}`.
+  `height` sets the highlight, while `hitHeight` controls the row and drag area.
 - Common type: 12 px, weight 400, 16 px line height, passed to Herdr as `"16px"`.
   A bare numeric `line_height(16)` is a 16× multiplier and clips the title; always use an explicit length.
   Empty `tabs.fontFamily` follows

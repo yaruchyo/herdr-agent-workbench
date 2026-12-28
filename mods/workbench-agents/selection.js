@@ -1,8 +1,25 @@
 // GENERATED from ui/selection.js; run scripts/sync-workbench-ui.py after changes.
-// A quiet frosted selection for navigation controls. Decorative native paint
-// only: no blur, animation, layout inset, focus handle or pointer handlers.
+// Shared row styling. Callers own the contents, interaction and selection state.
 import { div, Background, PathBuilder } from 'gpui-kit';
-import { RADIUS } from './geometry.js';
+import { h_flex } from 'gpui-base';
+import { RADIUS, TABS } from './geometry.js';
+
+export function selectionBubble(id,t,selected,{
+  height=TABS.selectionHeight, hitHeight=TABS.height, radius=RADIUS.control,
+  padding=TABS.paddingX, gap=TABS.contentGap, fontSize=TABS.fontSize,
+  fontWeight=TABS.fontWeight, fontFamily=TABS.fontFamily, glass=true, rest=null, preview=false,
+}={}) {
+  const row=h_flex().id(id).h(hitHeight).px(padding).gap(gap).items_center().relative()
+    .font_weight(fontWeight).text_size(fontSize).when(Boolean(fontFamily),e=>e.font_family(fontFamily));
+  if(preview)return row.rounded(radius).bg(t.surface).border_1().border_color(t.muted);
+
+  // Only the paint is inset; clicks and dragging use the full row.
+  const fill=div().id(`selection-${id}`).rounded(radius);
+  if(selected && glass) frostedSelection(fill,t,height,radius);
+  else if(selected) fill.bg(t.selected);
+  else fill.when(Boolean(rest),e=>e.bg(rest)).hover(e=>e.bg(t.hover));
+  return row.child(fill.absolute().left(0).right(0).top((hitHeight-height)/2).h(height));
+}
 
 const rgb = color => /^#[\da-f]{6}([\da-f]{2})?$/i.test(color || '')
   ? [1,3,5].map(i => parseInt(color.slice(i,i+2),16)) : null;
@@ -21,9 +38,9 @@ export function selectionTones(t) {
   };
 }
 
-export function frostedSelection(element,t,height=30) {
+export function frostedSelection(element,t,height=TABS.height,cornerRadius=RADIUS.control) {
   const tones=selectionTones(t);
-  const radius=Math.min(RADIUS.control,height/2);
+  const radius=Math.min(cornerRadius,height/2);
   // Native paint_path is clipped to rectangular bounds, not its parent's
   // rounded div. Three pieces form the rounded shape itself: fixed-width
   // curved caps and a stretchable center. All share the same full-height
