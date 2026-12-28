@@ -1,10 +1,9 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, Scrollbar, Input } from "gpui-base";
 import { RADIUS, WORKSPACE, CHROME } from "./geometry.js";
+import { selectionBubble } from './selection.js';
 
 const OLDER = 'history-older';
-// Inset the bubble's bottom edge, keeping the badge inside the fixed row.
-const OVERHANG = 4;
 const BADGE = {right:48,width:24,height:17};
 const reactionBadge = (emoji,t) => div().absolute().right(BADGE.right).bottom(0)
   .w(BADGE.width).h(BADGE.height).flex().items_center().justify_center().text_size(12).cursor_pointer()
@@ -69,13 +68,12 @@ export function historyView({state, scroll, more, navigate, reactions, zoom=1, t
             const date = new Date(row.created);
             const time = `${String(date.getHours()).padStart(2,"0")}:${String(date.getMinutes()).padStart(2,"0")}`;
              const emoji=saved?.get(row.id);
-             const inset=emoji?OVERHANG:0;
-             const message=h_flex().id(`message-${row.id}`).w_full().min_w(0).h(CHROME.historyRowHeight-inset).pt(inset).pl(8).pr(14).gap(8).items_center().rounded(RADIUS.control)
-              .bg(selected?t.selected:emoji?t.surface:t.background).hover(e => e.bg(selected?t.selected:t.hover))
+             const message=selectionBubble(`message-${row.id}`,t,selected,{glass:false,hitHeight:CHROME.historyRowHeight,rest:emoji?t.surface:null})
+              .w_full().min_w(0).pr(14)
               .when(Boolean(connection?.navigation), e => e.cursor_pointer())
-              .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).truncate().child(row.preview))
+              .child(div().flex_1().min_w(0).text_color(t.foreground).truncate().child(row.preview))
               .child(div().flex_none().text_size(10).text_color(t.dim).child(time));
-             return emoji ? div().relative().w_full().h(CHROME.historyRowHeight).child(message).child(reactionBadge(emoji,t)) : message;
+             return emoji ? message.child(reactionBadge(emoji,t)) : message;
             });
             if(hasMore && range.end>rows.length)items.push(olderRow(state.loading,t));
             return items;

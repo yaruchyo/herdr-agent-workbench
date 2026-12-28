@@ -4,7 +4,7 @@ import { div } from 'gpui-kit';
 import { h_flex } from 'gpui-base';
 import { settings } from 'herdr';
 import { RADIUS, TABS } from './geometry.js';
-import { frostedSelection } from './selection.js';
+import { selectionBubble } from './selection.js';
 
 export const TAB_BAR_HEIGHT = TABS.height + 2 * TABS.inset;
 
@@ -20,14 +20,10 @@ export function tabViewport(id) {
 
 export function tabSurface(id, t, selected, preview = false) {
   const font = settings();
-  return h_flex().id(id).h(TABS.height).px(TABS.paddingX).gap(TABS.contentGap)
-    .flex_none().min_w(TABS.minWidth).max_w(TABS.maxWidth).items_center().rounded(RADIUS.control)
-    .font_family(TABS.fontFamily || font.ui_font || font.ui_font_family || 'Geist')
-    .font_weight(TABS.fontWeight).text_size(TABS.fontSize).line_height(`${TABS.lineHeight}px`)
+  return selectionBubble(id,t,selected,{preview,fontFamily:TABS.fontFamily || font.ui_font || font.ui_font_family || 'Geist'})
+    .flex_none().min_w(TABS.minWidth).max_w(TABS.maxWidth).line_height(`${TABS.lineHeight}px`)
     .text_color(selected ? t.foreground : t.muted)
-    .when(preview, e=>e.bg(t.surface).border_1().border_color(t.muted))
-    .when(!preview, e=>e.when(selected, e=>frostedSelection(e,t,TABS.height)).cursor_pointer()
-      .hover(s=>s.bg(selected ? t.selected : t.hover)));
+    .when(!preview,e=>e.cursor_pointer());
 }
 
 export function tabLabel(label) {

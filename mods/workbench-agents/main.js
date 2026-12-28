@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { RADIUS, WORKSPACE, CHROME, TABS } from "./geometry.js";
-import { frostedSelection } from "./selection.js";
+import { frostedSelection, selectionBubble } from "./selection.js";
 import { h_flex, v_flex, VirtualListScrollHandle, ScrollHandle, Popup } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, layout, theme, shared, setShared,
   run, props, nextCommand, checking, exec, appHome, notify, window, settings, machines } from "herdr";
@@ -574,12 +574,12 @@ export default class WorkbenchAgents extends View {
     const status = STATES.find(s => s.id === a.status).label;
     const showClose = this.hoveredStatus === a.address && !this.drag && !this.menu;
     const picture = a.program?.icon ? (a.program.tint ? svg(a.program.icon).size(14).text_color(t.muted) : image(a.program.icon).w(14).h(14)) : agentIcon(14).text_color(t.muted);
-    return h_flex().id(`agent-${a.address}`).h(CHROME.historyRowHeight).flex_none().px(8).gap(8).items_center().rounded(RADIUS.control)
-      .bg(on?t.selected:t.background).hover(e => e.bg(on?t.selected:t.hover)).cursor_pointer()
+    return selectionBubble(`agent-${a.address}`,t,on,{glass:false,hitHeight:CHROME.historyRowHeight})
+      .flex_none().bg(t.background).cursor_pointer()
       .on_mouse_down("left", (event,cx) => this.startDrag(a,event,cx))
       .on_click(() => { if (!this.dragged) this.open(a); })
       .child(div().flex_none().child(picture))
-      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(a.title))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(a.title))
       .child(h_flex().id(`status-${a.address}`).size(TABS.closeSize).flex_none().items_center().justify_center()
         .rounded(RADIUS.circle).when(showClose, e => e.bg(t.input))
         .on_hover((over,cx) => {

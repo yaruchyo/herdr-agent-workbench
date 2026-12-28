@@ -19,7 +19,7 @@ globalThis.historyViewFixture={
   }}),
   list:(id,count,size,key,render)=>{renders.push({count,key,render});return globalThis.historyViewFixture.element();},
 };
-const ui=`const f=globalThis.historyViewFixture;export const div=f.element,svg=f.element,h_flex=f.element,v_flex=f.element,Input={new:f.element},
+const ui=`const f=globalThis.historyViewFixture;export const div=f.element,svg=f.element,Background={},PathBuilder={},h_flex=f.element,v_flex=f.element,Input={new:f.element},
 v_virtual_list=f.list,Scrollbar={vertical:f.element};`;
 registerHooks({resolve(specifier,context,next){
   return ['gpui-kit','gpui-base'].includes(specifier)?{url:'data:text/javascript,'+encodeURIComponent(ui),shortCircuit:true}:next(specifier,context);
